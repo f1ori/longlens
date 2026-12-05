@@ -6,3 +6,4 @@ builddir/
 src/config.rs
 repo/
 po/longlens.pot
+.foundry

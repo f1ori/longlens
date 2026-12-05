@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: longlens\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-13 14:24+0000\n"
+"POT-Creation-Date: 2026-09-27 18:25+0000\n"
 "PO-Revision-Date: 2026-06-10 22:24+0200\n"
 "Last-Translator: Florian Richter <florian@richter-es.de>\n"
 "Language-Team: de\n"
@@ -33,12 +33,12 @@ msgstr "Neues Fenster"
 
 #. Translators: Big label button to create the first destination if none exists
 #: data/ui/destination_dialog.blp:5 data/ui/window.blp:57
-#: src/destination_dialog.rs:197
+#: src/destination_dialog.rs:201
 msgid "Add Destination"
 msgstr "Ziel hinzufügen"
 
 #: data/ui/destination_dialog.blp:14 data/ui/password_dialog.blp:14
-#: src/rdp/widget.rs:508 src/window.rs:336
+#: src/rdp/widget.rs:535 src/window.rs:350
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -94,7 +94,7 @@ msgstr "Löschen"
 msgid "Leave fullscreen"
 msgstr "Vollbild verlassen"
 
-#: data/ui/fullscreen_bar.blp:29 src/window.rs:102 src/window.rs:508
+#: data/ui/fullscreen_bar.blp:29 src/window.rs:102 src/window.rs:521
 msgid "Close"
 msgstr "Schließen"
 
@@ -132,7 +132,7 @@ msgstr "Dunkler Stil"
 msgid "Long Lens"
 msgstr "Long Lens"
 
-#: data/ui/window.blp:14 src/window.rs:337
+#: data/ui/window.blp:14 src/window.rs:351
 msgid "Disconnect"
 msgstr "Trennen"
 
@@ -197,11 +197,11 @@ msgstr "_Über Long Lens"
 msgid "translator-credits"
 msgstr "Florian Richter <florian@richter-es.de>"
 
-#: src/destination_dialog.rs:195
+#: src/destination_dialog.rs:199
 msgid "Edit Destination"
 msgstr "Ziel bearbeiten"
 
-#: src/rdp/errors.rs:31
+#: src/rdp/errors.rs:30
 msgid "The connection to the server was interrupted and could not be restored."
 msgstr ""
 "Die Verbindung zum Server wurde unterbrochen und konnte nicht "
@@ -223,63 +223,67 @@ msgstr ""
 "Zugriff verweigert. Benutzername oder Passwort ist möglicherweise falsch "
 "oder dieses Konto darf keine Verbindung herstellen."
 
-#: src/rdp/errors.rs:47
+#: src/rdp/errors.rs:45
+msgid "The server certificate was not accepted."
+msgstr "Das Serverzertifikat wurde nicht akzeptiert."
+
+#: src/rdp/errors.rs:48
 msgid "Could not connect to the server."
 msgstr "Verbindung zum Server konnte nicht hergestellt werden."
 
-#: src/rdp/widget.rs:166
-msgid "Could not initialize FreeRDP."
-msgstr "FreeRDP konnte nicht initialisiert werden."
+#: src/rdp/widget.rs:181
+msgid "Could not start the RDP session."
+msgstr "Die RDP-Sitzung konnte nicht gestartet werden."
 
-#: src/rdp/widget.rs:456
+#: src/rdp/widget.rs:491
 msgid "The server certificate has changed"
 msgstr "Das Serverzertifikat hat sich geändert"
 
-#: src/rdp/widget.rs:458
+#: src/rdp/widget.rs:493
 msgid "Untrusted server certificate"
 msgstr "Nicht vertrauenswürdiges Serverzertifikat"
 
-#: src/rdp/widget.rs:462
+#: src/rdp/widget.rs:497
 msgid "Server"
 msgstr "Server"
 
-#: src/rdp/widget.rs:465
+#: src/rdp/widget.rs:500
 msgid "Subject"
 msgstr "Inhaber"
 
-#: src/rdp/widget.rs:467
+#: src/rdp/widget.rs:502
 msgid "Issuer"
 msgstr "Aussteller"
 
-#: src/rdp/widget.rs:469
+#: src/rdp/widget.rs:504
 msgid "Fingerprint"
 msgstr "Fingerabdruck"
 
-#: src/rdp/widget.rs:475
+#: src/rdp/widget.rs:510
 msgid "Common name"
 msgstr "Allgemeiner Name"
 
-#: src/rdp/widget.rs:482
+#: src/rdp/widget.rs:517
 msgid "The certificate name does not match this server."
 msgstr "Der Zertifikatsname stimmt nicht mit diesem Server überein."
 
-#: src/rdp/widget.rs:488
+#: src/rdp/widget.rs:521
 msgid "Previous fingerprint"
 msgstr "Vorheriger Fingerabdruck"
 
-#: src/rdp/widget.rs:495
+#: src/rdp/widget.rs:526
 msgid "Previous subject"
 msgstr "Vorheriger Inhaber"
 
-#: src/rdp/widget.rs:502
+#: src/rdp/widget.rs:531
 msgid "Previous issuer"
 msgstr "Vorheriger Aussteller"
 
-#: src/rdp/widget.rs:509
+#: src/rdp/widget.rs:536
 msgid "Trust Once"
 msgstr "Einmal vertrauen"
 
-#: src/rdp/widget.rs:510
+#: src/rdp/widget.rs:537
 msgid "Trust and Remember"
 msgstr "Vertrauen und merken"
 
@@ -309,11 +313,11 @@ msgid_plural "Retrying in %d seconds…"
 msgstr[0] "Neuer Versuch in %d Sekunde…"
 msgstr[1] "Neuer Versuch in %d Sekunden…"
 
-#: src/window.rs:333
+#: src/window.rs:345
 msgid "Disconnect?"
 msgstr "Trennen?"
 
-#: src/window.rs:334
+#: src/window.rs:347
 msgid ""
 "You are currently connected to a remote session. Do you want to disconnect "
 "and close?"
@@ -321,22 +325,25 @@ msgstr ""
 "Sie sind derzeit mit einer Remote-Sitzung verbunden. Möchten Sie die "
 "Verbindung trennen und schließen?"
 
-#: src/window.rs:409
+#: src/window.rs:423
 msgid "RDP Files"
 msgstr "RDP-Dateien"
 
-#: src/window.rs:415
+#: src/window.rs:429
 msgid "Open .rdp File"
 msgstr ".rdp-Datei öffnen"
 
-#: src/window.rs:505
+#: src/window.rs:516
 msgid "Could not open .rdp file"
 msgstr ".rdp-Datei konnte nicht geöffnet werden"
 
-#: src/window.rs:506
+#: src/window.rs:518
 msgid "The file could not be read or contains no valid connection."
 msgstr ""
 "Die Datei konnte nicht gelesen werden oder enthält keine gültige Verbindung."
+
+#~ msgid "Could not initialize FreeRDP."
+#~ msgstr "FreeRDP konnte nicht initialisiert werden."
 
 #~ msgid "End Session"
 #~ msgstr "Sitzung beenden"

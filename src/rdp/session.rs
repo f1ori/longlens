@@ -18,24 +18,43 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Safe ownership and worker-thread integration for the FreeRDP C adapter.
+//! RDP session driven by the IronRDP client engine on a dedicated worker
+//! thread.
+//!
+//! The engine ([`RdpClient`]) connects, follows server redirections and
+//! restores sessions that issued an auto-reconnect cookie. The worker
+//! translates between it and the GTK side, and starts new connections, with
+//! a countdown, when the engine gives up on an interrupted session.
+//!
+//! The worker runs a single-threaded Tokio runtime. The GTK side talks to it
+//! through [`Session`], which queues commands, and receives [`SessionEvent`]s
+//! over an async channel.
 
-use std::ffi::{CStr, CString, c_char, c_void};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::time::Duration;
 
-use secrecy::{ExposeSecret, SecretString};
-use tracing::{info, warn};
-
-use super::clipboard_codec::{
-    decode_clipboard_text, decode_file_group_descriptor, encode_clipboard_text,
-    encode_file_group_descriptor,
+use ironrdp_client::config::{ClipboardType, ConfigBuilder, Destination};
+use ironrdp_client::h264::H264DecoderFactory;
+use ironrdp_client::output_channel::{OutputEventReceiver, output_channel};
+use ironrdp_client::rdp::{
+    AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent,
 };
-use super::ffi;
+use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_cliprdr::pdu::{ClipboardFormatId, FileContentsFlags, FileContentsRequest};
+use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
+use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+use ironrdp_pdu::input::mouse::{MousePdu, PointerFlags};
+use ironrdp_session::GracefulDisconnectReason;
+use secrecy::{ExposeSecret, SecretString};
+use smallvec::smallvec;
+use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
+
+use super::certificate::{self, KnownHosts};
+use super::cliprdr::{BackendFactory as ClipboardBackendFactory, ClipboardState, LocalClipboard};
 
 #[derive(Debug)]
 pub struct SessionConfig {
@@ -44,7 +63,8 @@ pub struct SessionConfig {
     pub username: String,
     pub domain: String,
     pub password: SecretString,
-    pub config_path: PathBuf,
+    /// File remembering accepted server certificates.
+    pub known_hosts: PathBuf,
     pub width: u32,
     pub height: u32,
     pub desktop_scale: u32,
@@ -75,16 +95,6 @@ pub enum CertificateDecision {
     Reject,
     TrustPermanently,
     TrustOnce,
-}
-
-impl CertificateDecision {
-    fn code(self) -> u32 {
-        match self {
-            Self::Reject => 0,
-            Self::TrustPermanently => 1,
-            Self::TrustOnce => 2,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -131,7 +141,7 @@ pub enum SessionEvent {
     },
     CertificateRequest {
         details: CertificateDetails,
-        response: mpsc::SyncSender<CertificateDecision>,
+        response: std_mpsc::SyncSender<CertificateDecision>,
     },
     ConnectionFailure(ConnectionError),
     /// The transport died. The worker keeps the session alive and starts
@@ -167,21 +177,67 @@ pub enum TerminationReason {
     Lost(ConnectionError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The server rejected the username or password.
+    Credentials,
+    /// The account may not log on remotely.
+    AccessDenied,
+    /// The user did not accept the server certificate.
+    CertificateRejected,
+    /// Network problems and everything else.
+    Other,
+}
+
 #[derive(Debug)]
 pub struct ConnectionError {
-    pub code: u32,
-    pub class: u32,
-    pub name: String,
+    pub kind: ErrorKind,
     pub message: String,
 }
 
 impl ConnectionError {
-    /// Credential and authorisation failures will not fix themselves, so they
-    /// end a reconnect cycle instead of prolonging it. The classes come from
-    /// `ll_error_class` in the C adapter.
-    pub fn is_recoverable(&self) -> bool {
-        !matches!(self.class, 1 | 2)
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Other,
+            message: message.into(),
+        }
     }
+
+    /// Credential, authorisation and certificate failures will not fix
+    /// themselves, so they end a reconnect cycle instead of prolonging it.
+    pub fn is_recoverable(&self) -> bool {
+        self.kind == ErrorKind::Other
+    }
+}
+
+impl From<ConnectorError> for ConnectionError {
+    fn from(error: ConnectorError) -> Self {
+        let kind = match error.kind() {
+            ConnectorErrorKind::AccessDenied => ErrorKind::AccessDenied,
+            ConnectorErrorKind::Credssp(_) => ErrorKind::Credentials,
+            _ => ErrorKind::Other,
+        };
+        Self {
+            kind,
+            message: error_chain(&error),
+        }
+    }
+}
+
+/// Formats an error with all its sources, which is where IronRDP keeps the
+/// useful part ("TCP connect: connection refused").
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !message.contains(&cause_text) {
+            message.push_str(": ");
+            message.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    message
 }
 
 #[derive(Debug)]
@@ -224,72 +280,49 @@ enum SessionCommand {
     ReconnectNow,
 }
 
-struct CallbackContext {
+struct Shared {
     output: async_channel::Sender<SessionEvent>,
-    local_files: Mutex<Vec<LocalClipboardFile>>,
-    next_stream_id: AtomicU32,
-}
-
-struct NativeSession {
-    raw: NonNull<ffi::LLSession>,
-    _callbacks: Box<CallbackContext>,
-    aborted: AtomicBool,
-    /// Set as soon as a shutdown is requested. `ll_session_abort` makes
-    /// `freerdp_shall_disconnect_context()` true, so without this flag a
-    /// local abort is indistinguishable from a remote logoff.
+    /// Set as soon as a shutdown is requested, so that the connection loss
+    /// that follows is not mistaken for a network problem.
     stopping: AtomicBool,
+    /// Flipped to `true` by [`Session::abort`] to cut any pending network
+    /// operation short.
+    aborted: watch::Sender<bool>,
+    next_stream_id: AtomicU32,
+    /// Input side of the running engine, if any.
+    client: Mutex<Option<RdpInputSender>>,
 }
 
-// The adapter documents abort as cross-thread safe. All other native calls are
-// serialized on the worker thread.
-unsafe impl Send for NativeSession {}
-unsafe impl Sync for NativeSession {}
-
-impl Drop for NativeSession {
-    fn drop(&mut self) {
-        unsafe { ffi::ll_session_free(self.raw.as_ptr()) };
-    }
-}
-
-impl NativeSession {
-    fn abort(&self) {
-        self.aborted.store(true, Ordering::Release);
-        self.stopping.store(true, Ordering::Release);
-        unsafe { ffi::ll_session_abort(self.raw.as_ptr()) };
-    }
-
+impl Shared {
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
     }
 
-    /// True when the server issued an auto-reconnect cookie, so a successful
-    /// reconnect restores the existing session.
-    fn can_restore_session(&self) -> bool {
-        unsafe { ffi::ll_session_can_restore_session(self.raw.as_ptr()) != 0 }
+    fn aborted(&self) -> bool {
+        *self.aborted.borrow()
     }
 
-    /// Non-zero when the server ended the session deliberately.
-    fn error_info(&self) -> u32 {
-        unsafe { ffi::ll_session_error_info(self.raw.as_ptr()) }
-    }
-
-    fn connection_error(&self) -> ConnectionError {
-        unsafe {
-            let code = ffi::ll_session_last_error(self.raw.as_ptr());
-            ConnectionError {
-                code,
-                class: ffi::ll_error_class(code),
-                name: c_string(ffi::ll_error_name(code)),
-                message: c_string(ffi::ll_error_string(code)),
+    fn set_client(&self, client: Option<RdpInputSender>) {
+        if let Ok(mut current) = self.client.lock() {
+            // Checked under the lock, so that an abort cannot slip in between.
+            if self.aborted()
+                && let Some(client) = &client
+            {
+                client.request_close();
             }
+            *current = client;
         }
+    }
+
+    async fn emit(&self, event: SessionEvent) {
+        let _ = self.output.send(event).await;
     }
 }
 
 #[derive(Clone)]
 pub struct Session {
-    native: Arc<NativeSession>,
-    commands: mpsc::Sender<SessionCommand>,
+    shared: Arc<Shared>,
+    commands: mpsc::UnboundedSender<SessionCommand>,
 }
 
 impl Session {
@@ -297,77 +330,46 @@ impl Session {
         config: SessionConfig,
         output: async_channel::Sender<SessionEvent>,
     ) -> Option<Self> {
-        let hostname = CString::new(config.hostname).ok()?;
-        let username = CString::new(config.username).ok()?;
-        let domain = CString::new(config.domain).ok()?;
-        let password = CString::new(config.password.expose_secret()).ok()?;
-        let config_path = CString::new(config.config_path.to_string_lossy().as_bytes()).ok()?;
-
-        let mut callback_context = Box::new(CallbackContext {
+        let shared = Arc::new(Shared {
             output,
-            local_files: Mutex::new(Vec::new()),
-            next_stream_id: AtomicU32::new(1),
-        });
-        let callbacks = ffi::LLSessionCallbacks {
-            user_data: (&mut *callback_context as *mut CallbackContext).cast(),
-            frame: Some(frame_callback),
-            cursor: Some(cursor_callback),
-            cursor_system: Some(cursor_system_callback),
-            display_control: Some(display_control_callback),
-            clipboard_offer_text: Some(clipboard_offer_text_callback),
-            clipboard_text: Some(clipboard_text_callback),
-            clipboard_offer_files: Some(clipboard_offer_files_callback),
-            clipboard_files: Some(clipboard_files_callback),
-            clipboard_file_contents_response: Some(clipboard_file_contents_response_callback),
-            clipboard_file_size: Some(clipboard_file_size_callback),
-            clipboard_file_contents: Some(clipboard_file_contents_callback),
-            verify_certificate: Some(certificate_callback),
-        };
-        let native_config = ffi::LLSessionConfig {
-            hostname: hostname.as_ptr(),
-            port: config.port,
-            username: username.as_ptr(),
-            domain: domain.as_ptr(),
-            password: password.as_ptr(),
-            config_path: config_path.as_ptr(),
-            width: config.width,
-            height: config.height,
-            desktop_scale: config.desktop_scale,
-        };
-        let raw = NonNull::new(unsafe { ffi::ll_session_new(&native_config, &callbacks) })?;
-        let native = Arc::new(NativeSession {
-            raw,
-            _callbacks: callback_context,
-            aborted: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            aborted: watch::channel(false).0,
+            next_stream_id: AtomicU32::new(1),
+            client: Mutex::default(),
         });
-        let (commands, receiver) = mpsc::channel();
-        let worker_native = native.clone();
-        std::thread::Builder::new()
-            .name("longlens-freerdp".into())
-            .spawn(move || run_worker(worker_native, receiver))
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .inspect_err(|error| warn!("Could not create the RDP runtime: {error}"))
             .ok()?;
-        Some(Self { native, commands })
+        let worker = Worker::new(shared.clone(), config, receiver);
+        std::thread::Builder::new()
+            .name("longlens-rdp".into())
+            .spawn(move || runtime.block_on(worker.run()))
+            .inspect_err(|error| warn!("Could not start the RDP worker: {error}"))
+            .ok()?;
+        Some(Self { shared, commands })
+    }
+
+    fn send(&self, command: SessionCommand) {
+        let _ = self.commands.send(command);
     }
 
     pub fn send_key(&self, scancode: u32, pressed: bool) {
-        let _ = self
-            .commands
-            .send(SessionCommand::Key { scancode, pressed });
+        self.send(SessionCommand::Key { scancode, pressed });
     }
 
     pub fn send_unicode(&self, code: u16, pressed: bool) {
-        let _ = self
-            .commands
-            .send(SessionCommand::Unicode { code, pressed });
+        self.send(SessionCommand::Unicode { code, pressed });
     }
 
     pub fn send_mouse(&self, flags: u16, x: u16, y: u16) {
-        let _ = self.commands.send(SessionCommand::Mouse { flags, x, y });
+        self.send(SessionCommand::Mouse { flags, x, y });
     }
 
     pub fn resize(&self, width: u32, height: u32, desktop_scale: u32) {
-        let _ = self.commands.send(SessionCommand::Resize {
+        self.send(SessionCommand::Resize {
             width,
             height,
             desktop_scale,
@@ -375,34 +377,29 @@ impl Session {
     }
 
     pub fn set_clipboard_text(&self, text: String) {
-        let _ = self.commands.send(SessionCommand::ClipboardSetText(text));
+        self.send(SessionCommand::ClipboardSetText(text));
     }
 
     pub fn set_clipboard_files(&self, files: Vec<LocalClipboardFile>) {
-        let _ = self.commands.send(SessionCommand::ClipboardSetFiles(files));
+        self.send(SessionCommand::ClipboardSetFiles(files));
     }
 
     pub fn request_clipboard_text(&self) {
-        let _ = self.commands.send(SessionCommand::ClipboardRequestText);
+        self.send(SessionCommand::ClipboardRequestText);
     }
 
     pub fn request_clipboard_files(&self) {
         info!("Requesting remote clipboard file descriptor list");
-        let _ = self.commands.send(SessionCommand::ClipboardRequestFiles);
+        self.send(SessionCommand::ClipboardRequestFiles);
     }
 
     pub fn unlock_remote_clipboard_files(&self) {
-        info!("Unlocking remote clipboard file data");
-        let _ = self
-            .commands
-            .send(SessionCommand::ClipboardUnlockRemoteFiles);
+        self.send(SessionCommand::ClipboardUnlockRemoteFiles);
     }
 
     pub fn request_clipboard_file_size(&self, stream_id: u32, index: u32) {
         info!(stream_id, index, "Requesting remote clipboard file size");
-        let _ = self
-            .commands
-            .send(SessionCommand::ClipboardRequestFileSize { stream_id, index });
+        self.send(SessionCommand::ClipboardRequestFileSize { stream_id, index });
     }
 
     pub fn request_clipboard_file_contents(
@@ -416,44 +413,53 @@ impl Session {
             stream_id,
             index, offset, size, "Requesting remote clipboard file content range"
         );
-        let _ = self
-            .commands
-            .send(SessionCommand::ClipboardRequestFileContents {
-                stream_id,
-                index,
-                offset,
-                size,
-            });
+        self.send(SessionCommand::ClipboardRequestFileContents {
+            stream_id,
+            index,
+            offset,
+            size,
+        });
     }
 
     pub fn next_stream_id(&self) -> u32 {
-        self.native
-            ._callbacks
-            .next_stream_id
-            .fetch_add(1, Ordering::Relaxed)
+        self.shared.next_stream_id.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn disconnect(&self) {
-        self.native.stopping.store(true, Ordering::Release);
-        let _ = self.commands.send(SessionCommand::Disconnect);
+        self.shared.stopping.store(true, Ordering::Release);
+        self.send(SessionCommand::Disconnect);
     }
 
+    /// Stops the worker as soon as possible, from any thread.
     pub fn abort(&self) {
-        self.native.abort();
+        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.aborted.send_replace(true);
+        if let Ok(client) = self.shared.client.lock()
+            && let Some(client) = client.as_ref()
+        {
+            client.request_close();
+        }
     }
 
     pub fn reconnect_now(&self) {
-        let _ = self.commands.send(SessionCommand::ReconnectNow);
+        self.send(SessionCommand::ReconnectNow);
     }
 }
 
-/// How the poll loop gave up control.
-enum Flow {
+/// How one run of the session engine ended.
+enum Outcome {
     /// The session is over for good.
     Ended(TerminationReason),
-    /// The transport died; the session may be restorable.
+    /// The engine could not connect.
+    Failed(ConnectionError),
+    /// The active session broke down; a new connection may restore it.
     Interrupted(ConnectionError),
 }
+
+/// Cookie-based reconnects the engine tries before the worker falls back to
+/// new connections. Their delays stay below the engine's 30 second limit for
+/// answering [`RdpOutputEvent::AutoReconnecting`].
+const AUTO_RECONNECT_ATTEMPTS: u32 = 4;
 
 /// Delays between reconnect attempts, in seconds. The last entry repeats for
 /// every further attempt, so the cycle continues until the user ends it.
@@ -463,546 +469,657 @@ fn retry_delay(attempt: u32) -> u32 {
     RETRY_DELAYS[(attempt as usize).min(RETRY_DELAYS.len() - 1)]
 }
 
-fn run_worker(native: Arc<NativeSession>, commands: mpsc::Receiver<SessionCommand>) {
-    let connected = unsafe { ffi::ll_session_connect(native.raw.as_ptr()) } != 0;
-    if !connected {
-        let event = if native.aborted.load(Ordering::Acquire) {
-            SessionEvent::Terminated(TerminationReason::Local)
-        } else {
-            SessionEvent::ConnectionFailure(native.connection_error())
-        };
-        let _ = native._callbacks.output.send_blocking(event);
-        return;
-    }
-
-    loop {
-        match run_session(&native, &commands) {
-            Flow::Ended(reason) => {
-                let _ = native
-                    ._callbacks
-                    .output
-                    .send_blocking(SessionEvent::Terminated(reason));
-                return;
-            }
-            Flow::Interrupted(error) => {
-                // reconnect_loop reports its own terminal event when it gives up.
-                if !reconnect_loop(&native, &commands, error) {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// Pumps commands and FreeRDP events until the session ends or the transport
-/// dies.
-fn run_session(native: &Arc<NativeSession>, commands: &mpsc::Receiver<SessionCommand>) -> Flow {
-    loop {
-        while let Ok(command) = commands.try_recv() {
-            match command {
-                SessionCommand::Key { scancode, pressed } => unsafe {
-                    ffi::ll_session_send_key(native.raw.as_ptr(), scancode, pressed.into());
-                },
-                SessionCommand::Unicode { code, pressed } => unsafe {
-                    ffi::ll_session_send_unicode(native.raw.as_ptr(), code, pressed.into());
-                },
-                SessionCommand::Mouse { flags, x, y } => unsafe {
-                    ffi::ll_session_send_mouse(native.raw.as_ptr(), flags, x, y);
-                },
-                SessionCommand::Resize {
-                    width,
-                    height,
-                    desktop_scale,
-                } => unsafe {
-                    ffi::ll_session_resize(native.raw.as_ptr(), width, height, desktop_scale);
-                },
-                SessionCommand::ClipboardSetText(text) => {
-                    if let Ok(mut files) = native._callbacks.local_files.lock() {
-                        files.clear();
-                    }
-                    let data = encode_clipboard_text(&text);
-                    unsafe {
-                        ffi::ll_session_clipboard_set_text(
-                            native.raw.as_ptr(),
-                            data.as_ptr(),
-                            data.len() as u32,
-                        );
-                    }
-                }
-                SessionCommand::ClipboardSetFiles(files) => {
-                    let descriptor = encode_file_group_descriptor(&files);
-                    let count = files.len() as u32;
-                    if let Ok(mut stored) = native._callbacks.local_files.lock() {
-                        *stored = files;
-                    }
-                    unsafe {
-                        ffi::ll_session_clipboard_set_files(
-                            native.raw.as_ptr(),
-                            descriptor.as_ptr(),
-                            descriptor.len() as u32,
-                            count,
-                        );
-                    }
-                }
-                SessionCommand::ClipboardRequestText => unsafe {
-                    ffi::ll_session_clipboard_request_text(native.raw.as_ptr());
-                },
-                SessionCommand::ClipboardRequestFiles => unsafe {
-                    ffi::ll_session_clipboard_request_files(native.raw.as_ptr());
-                },
-                SessionCommand::ClipboardUnlockRemoteFiles => unsafe {
-                    ffi::ll_session_clipboard_unlock_remote_files(native.raw.as_ptr());
-                },
-                SessionCommand::ClipboardRequestFileSize { stream_id, index } => unsafe {
-                    ffi::ll_session_clipboard_request_file_size(
-                        native.raw.as_ptr(),
-                        stream_id,
-                        index,
-                    );
-                },
-                SessionCommand::ClipboardRequestFileContents {
-                    stream_id,
-                    index,
-                    offset,
-                    size,
-                } => unsafe {
-                    ffi::ll_session_clipboard_request_file_contents(
-                        native.raw.as_ptr(),
-                        stream_id,
-                        index,
-                        offset,
-                        size,
-                    );
-                },
-                SessionCommand::Disconnect => {
-                    unsafe { ffi::ll_session_disconnect(native.raw.as_ptr()) };
-                    return Flow::Ended(TerminationReason::Local);
-                }
-                // Only meaningful while a reconnect countdown is running.
-                SessionCommand::ReconnectNow => {}
-            }
-        }
-
-        let result = unsafe { ffi::ll_session_poll(native.raw.as_ptr(), 10) };
-        if result <= 0 {
-            if native.stopping() {
-                return Flow::Ended(TerminationReason::Local);
-            }
-            // 0 means freerdp_shall_disconnect_context(): the server ended the
-            // session. A negative result is a transport failure.
-            if result == 0 {
-                return Flow::Ended(TerminationReason::Remote);
-            }
-            return Flow::Interrupted(native.connection_error());
-        }
-    }
-}
-
-/// Tries to restore an interrupted session, reporting progress as it goes.
+/// Asks the user about server certificates the system does not trust.
 ///
-/// Returns `true` when the session is live again, `false` after having sent a
-/// terminal event.
-fn reconnect_loop(
-    native: &Arc<NativeSession>,
-    commands: &mpsc::Receiver<SessionCommand>,
-    error: ConnectionError,
-) -> bool {
-    let send = |event| {
-        let _ = native._callbacks.output.send_blocking(event);
-    };
+/// The engine calls it synchronously during the TLS handshake, on the
+/// worker thread, which waits for the dialog on the GTK side.
+struct CertificateCheck {
+    shared: Arc<Shared>,
+    known_hosts: KnownHosts,
+    /// Fingerprint the user trusted for this session only.
+    trusted_once: Mutex<Option<String>>,
+    /// Set when the user turned a certificate down, which the engine only
+    /// reports as a failed TLS handshake.
+    rejected: AtomicBool,
+    port: u16,
+}
 
-    if native.error_info() != 0 {
-        // The server told us why it ended the session, so it is not coming back.
-        send(SessionEvent::Terminated(TerminationReason::Remote));
-        return false;
-    }
-    if !error.is_recoverable() {
-        send(SessionEvent::Terminated(TerminationReason::Lost(error)));
-        return false;
-    }
+impl CertificateCheck {
+    fn verify(&self, der: &[u8], endpoint: &str, error: &str) -> bool {
+        use x509_cert::der::Decode as _;
 
-    let can_restore_session = native.can_restore_session();
-    warn!(
-        detail = %error.message,
-        can_restore_session,
-        "RDP session interrupted; trying to reconnect"
-    );
-    send(SessionEvent::Interrupted {
-        detail: error.message,
-        can_restore_session,
-    });
-
-    let mut attempt = 0;
-    loop {
-        if !wait_for_retry(native, commands, attempt, &send) {
-            return false;
-        }
-        // freerdp_connect() resets the abort event when it starts, so an abort
-        // that lands just before an attempt would be swallowed and the user
-        // would wait out a full DNS/TCP timeout. Check once more here.
-        if native.stopping() {
-            send(SessionEvent::Terminated(TerminationReason::Local));
-            return false;
-        }
-
-        attempt += 1;
-        send(SessionEvent::ReconnectAttempt { attempt });
-        match unsafe { ffi::ll_session_reconnect(native.raw.as_ptr()) } {
-            ffi::LL_RECONNECT_OK => {
-                info!(attempt, "Reconnected");
-                send(SessionEvent::Reconnected);
-                return true;
-            }
-            ffi::LL_RECONNECT_REFUSED => {
-                send(SessionEvent::Terminated(TerminationReason::Remote));
+        let certificate = match x509_cert::Certificate::from_der(der) {
+            Ok(certificate) => certificate,
+            Err(error) => {
+                warn!(%error, "Could not parse the server certificate");
                 return false;
             }
-            status => {
-                if status != ffi::LL_RECONNECT_FAILED {
-                    warn!(status, "Unexpected reconnect result");
-                }
-                if native.stopping() {
-                    send(SessionEvent::Terminated(TerminationReason::Local));
-                    return false;
-                }
-                let error = native.connection_error();
-                if !error.is_recoverable() {
-                    send(SessionEvent::Terminated(TerminationReason::Lost(error)));
-                    return false;
-                }
-                warn!(attempt, detail = %error.message, "Reconnect attempt failed");
-            }
+        };
+        let (host, port) = split_endpoint(endpoint, self.port);
+        let current = certificate::known_certificate(&certificate);
+        if self
+            .trusted_once
+            .lock()
+            .ok()
+            .as_deref()
+            .and_then(Option::as_ref)
+            == Some(&current.fingerprint)
+        {
+            return true;
         }
-    }
-}
-
-/// Waits out the backoff delay before `attempt + 1`, counting down once a
-/// second. Returns `false` when the cycle was ended, having sent the terminal
-/// event itself.
-fn wait_for_retry(
-    native: &Arc<NativeSession>,
-    commands: &mpsc::Receiver<SessionCommand>,
-    attempt: u32,
-    send: &impl Fn(SessionEvent),
-) -> bool {
-    const TICK: std::time::Duration = std::time::Duration::from_millis(100);
-
-    let delay = retry_delay(attempt);
-    let mut seconds_left = delay;
-    send(SessionEvent::ReconnectCountdown {
-        attempt,
-        seconds_left,
-    });
-
-    let start = std::time::Instant::now();
-    // Never sleep out the whole delay in one go: the user must be able to end
-    // the session or ask for an immediate retry at any point.
-    while seconds_left > 0 {
-        loop {
-            match commands.try_recv() {
-                Ok(SessionCommand::Disconnect) => {
-                    send(SessionEvent::Terminated(TerminationReason::Local));
-                    return false;
-                }
-                // Skip the rest of the countdown.
-                Ok(SessionCommand::ReconnectNow) => return true,
-                // Input and clipboard traffic is pointless while offline.
-                Ok(_) => continue,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    send(SessionEvent::Terminated(TerminationReason::Local));
-                    return false;
-                }
-            }
+        let known = self.known_hosts.get(&host, port);
+        if known
+            .as_ref()
+            .is_some_and(|known| known.fingerprint == current.fingerprint)
+        {
+            return true;
         }
-        if native.stopping() {
-            send(SessionEvent::Terminated(TerminationReason::Local));
+
+        info!(%endpoint, %error, "Asking the user about the server certificate");
+        let details = certificate::details(&host, port, &certificate, known);
+        let (response, receiver) = std_mpsc::sync_channel(1);
+        if self
+            .shared
+            .output
+            .send_blocking(SessionEvent::CertificateRequest { details, response })
+            .is_err()
+        {
             return false;
         }
-
-        std::thread::sleep(TICK);
-
-        let elapsed = start.elapsed().as_secs() as u32;
-        let remaining = delay.saturating_sub(elapsed);
-        if remaining != seconds_left {
-            seconds_left = remaining;
-            send(SessionEvent::ReconnectCountdown {
-                attempt,
-                seconds_left,
-            });
+        // Keep noticing an abort while the user makes up their mind.
+        let decision = loop {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(decision) => break decision,
+                Err(std_mpsc::RecvTimeoutError::Timeout) if !self.shared.aborted() => {}
+                Err(_) => break CertificateDecision::Reject,
+            }
+        };
+        match decision {
+            CertificateDecision::Reject => {
+                self.rejected.store(true, Ordering::Release);
+                false
+            }
+            CertificateDecision::TrustOnce => {
+                if let Ok(mut trusted_once) = self.trusted_once.lock() {
+                    *trusted_once = Some(current.fingerprint);
+                }
+                true
+            }
+            CertificateDecision::TrustPermanently => {
+                self.known_hosts.remember(&host, port, current);
+                true
+            }
         }
     }
-    true
 }
 
-unsafe extern "C" fn frame_callback(
-    user_data: *mut c_void,
-    data: *const u8,
-    width: u32,
-    height: u32,
-    stride: u32,
-) {
-    if user_data.is_null() || data.is_null() {
-        return;
+/// Splits the engine's `host:port` endpoint, which brackets IPv6 addresses.
+fn split_endpoint(endpoint: &str, default_port: u16) -> (String, u16) {
+    match endpoint.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => (
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
+            port.parse().unwrap_or(default_port),
+        ),
+        _ => (endpoint.to_owned(), default_port),
     }
-    let Some(len) = (stride as usize).checked_mul(height as usize) else {
-        return;
-    };
-    let buffer = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context.output.send_blocking(SessionEvent::Frame {
-        buffer,
-        width,
-        height,
-        stride,
-    });
 }
 
-unsafe extern "C" fn cursor_callback(
-    user_data: *mut c_void,
-    data: *const u8,
-    width: u32,
-    height: u32,
-    hotspot_x: u32,
-    hotspot_y: u32,
-) {
-    if user_data.is_null() || data.is_null() {
-        return;
-    }
-    let Some(len) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-    else {
-        return;
-    };
-    let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context.output.send_blocking(SessionEvent::Cursor {
-        data,
-        width,
-        height,
-        hotspot_x,
-        hotspot_y,
-    });
+struct Worker {
+    shared: Arc<Shared>,
+    config: SessionConfig,
+    commands: mpsc::UnboundedReceiver<SessionCommand>,
+    commands_open: bool,
+    clipboard: Arc<Mutex<ClipboardState>>,
+    certificates: Arc<CertificateCheck>,
+    /// Attempts made in the running reconnect cycle; `None` while connected.
+    reconnecting: Option<u32>,
+    /// The server has no Display Control, so a resize costs a reconnection.
+    no_display_control: bool,
 }
 
-unsafe extern "C" fn cursor_system_callback(user_data: *mut c_void, kind: u32) {
-    if user_data.is_null() {
-        return;
+impl Worker {
+    fn new(
+        shared: Arc<Shared>,
+        config: SessionConfig,
+        commands: mpsc::UnboundedReceiver<SessionCommand>,
+    ) -> Self {
+        let certificates = Arc::new(CertificateCheck {
+            shared: shared.clone(),
+            known_hosts: KnownHosts::new(config.known_hosts.clone()),
+            trusted_once: Mutex::default(),
+            rejected: AtomicBool::new(false),
+            port: config.port,
+        });
+        Self {
+            shared,
+            config,
+            commands,
+            commands_open: true,
+            clipboard: Arc::default(),
+            certificates,
+            reconnecting: None,
+            no_display_control: false,
+        }
     }
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let event = if kind == 0 {
-        SessionEvent::CursorHidden
-    } else {
-        SessionEvent::CursorDefault
-    };
-    let _ = context.output.send_blocking(event);
-}
 
-unsafe extern "C" fn display_control_callback(user_data: *mut c_void, available: i32) {
-    if user_data.is_null() {
-        return;
-    }
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context
-        .output
-        .send_blocking(SessionEvent::DisplayControl(available != 0));
-}
+    async fn run(mut self) {
+        loop {
+            match self.run_engine().await {
+                Outcome::Ended(reason) => {
+                    self.shared.emit(SessionEvent::Terminated(reason)).await;
+                    return;
+                }
+                Outcome::Failed(error) if self.reconnecting.is_none() => {
+                    warn!(error = %error.message, "Could not connect");
+                    let event = if self.shared.stopping() {
+                        SessionEvent::Terminated(TerminationReason::Local)
+                    } else {
+                        SessionEvent::ConnectionFailure(error)
+                    };
+                    self.shared.emit(event).await;
+                    return;
+                }
+                Outcome::Failed(error) | Outcome::Interrupted(error)
+                    if self.reconnecting.is_some() =>
+                {
+                    if self.shared.stopping() {
+                        self.shared
+                            .emit(SessionEvent::Terminated(TerminationReason::Local))
+                            .await;
+                        return;
+                    }
+                    if !error.is_recoverable() {
+                        self.shared
+                            .emit(SessionEvent::Terminated(TerminationReason::Lost(error)))
+                            .await;
+                        return;
+                    }
+                    warn!(detail = %error.message, "Reconnect attempt failed");
+                }
+                Outcome::Failed(error) | Outcome::Interrupted(error) => {
+                    self.start_reconnecting(error.message, false).await;
+                }
+            }
 
-unsafe extern "C" fn clipboard_offer_text_callback(user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
+            let attempt = self.reconnecting.unwrap_or(0);
+            if !self.wait_for_retry(attempt).await {
+                self.shared
+                    .emit(SessionEvent::Terminated(TerminationReason::Local))
+                    .await;
+                return;
+            }
+            self.reconnecting = Some(attempt + 1);
+            self.shared
+                .emit(SessionEvent::ReconnectAttempt {
+                    attempt: attempt + 1,
+                })
+                .await;
+        }
     }
-    info!("Remote clipboard offered text");
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context
-        .output
-        .send_blocking(SessionEvent::ClipboardRemoteTextAvailable);
-}
 
-unsafe extern "C" fn clipboard_text_callback(user_data: *mut c_void, data: *const u8, size: u32) {
-    if user_data.is_null() || data.is_null() {
-        return;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(data, size as usize) };
-    if let Some(text) = decode_clipboard_text(bytes) {
-        info!(
-            chars = text.chars().count(),
-            "Received remote clipboard text"
+    async fn start_reconnecting(&mut self, detail: String, can_restore_session: bool) {
+        warn!(
+            %detail,
+            can_restore_session, "RDP session interrupted; trying to reconnect"
         );
-        let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-        let _ = context
-            .output
-            .send_blocking(SessionEvent::ClipboardText(text));
-    } else {
-        warn!(size, "Could not decode remote clipboard text");
+        self.reconnecting = Some(0);
+        self.shared
+            .emit(SessionEvent::Interrupted {
+                detail,
+                can_restore_session,
+            })
+            .await;
+        self.shared.emit(SessionEvent::DisplayControl(false)).await;
     }
-}
 
-unsafe extern "C" fn clipboard_offer_files_callback(user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    info!("Remote clipboard offered files");
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context
-        .output
-        .send_blocking(SessionEvent::ClipboardRemoteFilesAvailable);
-}
+    /// Runs the session engine for one connection, including the redirections
+    /// and cookie-based reconnects it handles by itself.
+    async fn run_engine(&mut self) -> Outcome {
+        let config = match self.engine_config() {
+            Ok(config) => config,
+            Err(error) => return Outcome::Failed(ConnectionError::other(format!("{error:#}"))),
+        };
+        let (output_sender, mut output) = output_channel(64);
+        let client =
+            RdpClient::new(config, output_sender).with_auto_reconnect(AUTO_RECONNECT_ATTEMPTS);
+        let input = client.input_sender();
+        let client = client.with_cliprdr_backend_factory(Box::new(ClipboardBackendFactory {
+            state: self.clipboard.clone(),
+            output: self.shared.output.clone(),
+            messages: input.clone(),
+        }));
+        self.shared.set_client(Some(input.clone()));
+        self.certificates.rejected.store(false, Ordering::Release);
 
-unsafe extern "C" fn clipboard_files_callback(user_data: *mut c_void, data: *const u8, size: u32) {
-    if user_data.is_null() || data.is_null() {
-        return;
+        let ((), outcome) = tokio::join!(client.run(), self.pump(&input, &mut output));
+        self.shared.set_client(None);
+        outcome
     }
-    info!(size, "Received remote clipboard file descriptor data");
-    let bytes = unsafe { std::slice::from_raw_parts(data, size as usize) };
-    if let Some(files) = decode_file_group_descriptor(bytes) {
-        info!(
-            count = files.len(),
-            ?files,
-            "Decoded remote clipboard file descriptors"
-        );
-        let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-        let _ = context
-            .output
-            .send_blocking(SessionEvent::ClipboardRemoteFiles(files));
-    } else {
-        let hex = bytes
-            .iter()
-            .take(64)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        warn!(size, %hex, "Could not decode remote clipboard file descriptors");
-    }
-}
 
-unsafe extern "C" fn clipboard_file_contents_response_callback(
-    user_data: *mut c_void,
-    stream_id: u32,
-    data: *const u8,
-    size: u32,
-) {
-    if user_data.is_null() || data.is_null() {
-        return;
-    }
-    info!(
-        stream_id,
-        size, "Received remote clipboard file content response"
-    );
-    let data = unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec();
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let _ = context
-        .output
-        .send_blocking(SessionEvent::ClipboardRemoteFileContents { stream_id, data });
-}
+    fn engine_config(&self) -> anyhow::Result<ironrdp_client::config::Config> {
+        use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+        use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+        use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags};
 
-unsafe extern "C" fn clipboard_file_size_callback(user_data: *mut c_void, index: u32) -> u64 {
-    if user_data.is_null() {
-        return 0;
+        let (width, height) =
+            MonitorLayoutEntry::adjust_display_size(self.config.width, self.config.height);
+        let certificates = self.certificates.clone();
+        let h264 = h264_decoder()
+            .is_some()
+            .then(|| H264DecoderFactory::new(h264_decoder));
+        let mut builder = ConfigBuilder::new()
+            .with_destination(Destination::from_parts(
+                self.config.hostname.clone(),
+                self.config.port,
+            ))
+            .with_username(self.config.username.clone())
+            .with_password(self.config.password.expose_secret())
+            .with_client_build(0)
+            .with_client_dir(String::new())
+            .with_client_name(gtk::glib::host_name().to_string())
+            .with_platform(MajorPlatformType::UNIX)
+            .with_keyboard_type(KeyboardType::IBM_ENHANCED)
+            .with_keyboard_subtype(0)
+            .with_keyboard_functional_keys_count(12)
+            .with_keyboard_layout(0)
+            .with_connection_type(ConnectionType::Lan)
+            .with_desktop_width(width as u16)
+            .with_desktop_height(height as u16)
+            .with_desktop_scale_factor(self.config.desktop_scale)
+            .with_autologon(true)
+            .with_performance_flags(
+                PerformanceFlags::ENABLE_FONT_SMOOTHING
+                    | PerformanceFlags::ENABLE_DESKTOP_COMPOSITION,
+            )
+            .with_compression_type(Some(CompressionType::K64))
+            .with_server_pointer(true)
+            .with_pointer_software_rendering(false)
+            .with_clipboard(ClipboardType::Enable)
+            .with_sound(true)
+            .with_audio_capture(false)
+            .with_graphics_pipeline(true)
+            .with_h264_decoder(h264)
+            .with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
+            .with_certificate_validation_callback(Arc::new(move |der, endpoint, error| {
+                certificates.verify(der, endpoint, error)
+            }));
+        if !self.config.domain.is_empty() {
+            builder = builder.with_domain(self.config.domain.clone());
+        }
+        builder.build()
     }
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    context
-        .local_files
-        .lock()
-        .ok()
-        .and_then(|files| files.get(index as usize).map(|file| file.size))
-        .unwrap_or(0)
-}
 
-unsafe extern "C" fn clipboard_file_contents_callback(
-    user_data: *mut c_void,
-    index: u32,
-    offset: u64,
-    data: *mut u8,
-    size: u32,
-) -> u32 {
-    if user_data.is_null() || data.is_null() || size == 0 {
-        return 0;
+    /// Relays engine events and session commands until the engine stops.
+    async fn pump(&mut self, input: &RdpInputSender, output: &mut OutputEventReceiver) -> Outcome {
+        let mut outcome = None;
+        loop {
+            tokio::select! {
+                event = output.recv() => match event {
+                    Some(event) => {
+                        if let Some(result) = self.handle_event(input, event).await {
+                            outcome.get_or_insert(result);
+                        }
+                    }
+                    // The engine has stopped and dropped its sender.
+                    None => break,
+                },
+                command = self.commands.recv(), if self.commands_open => match command {
+                    Some(command) => self.handle_command(input, command),
+                    None => {
+                        // Every handle on the session is gone.
+                        self.commands_open = false;
+                        input.request_close();
+                    }
+                },
+            }
+        }
+        outcome.unwrap_or(Outcome::Ended(TerminationReason::Local))
     }
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let Some(path) = context
-        .local_files
-        .lock()
-        .ok()
-        .and_then(|files| files.get(index as usize).map(|file| file.path.clone()))
-    else {
-        return 0;
-    };
-    let Ok(mut file) = File::open(path) else {
-        return 0;
-    };
-    if file.seek(SeekFrom::Start(offset)).is_err() {
-        return 0;
-    }
-    let buffer = unsafe { std::slice::from_raw_parts_mut(data, size as usize) };
-    file.read(buffer).unwrap_or_default() as u32
-}
 
-unsafe extern "C" fn certificate_callback(
-    user_data: *mut c_void,
-    host: *const c_char,
-    port: u16,
-    common_name: *const c_char,
-    subject: *const c_char,
-    issuer: *const c_char,
-    fingerprint: *const c_char,
-    flags: u32,
-    old_subject: *const c_char,
-    old_issuer: *const c_char,
-    old_fingerprint: *const c_char,
-) -> u32 {
-    if user_data.is_null() {
-        return CertificateDecision::Reject.code();
-    }
-    let context = unsafe { &*(user_data.cast::<CallbackContext>()) };
-    let details = CertificateDetails {
-        host: unsafe { c_string(host) },
-        port,
-        common_name: unsafe { c_string(common_name) },
-        subject: unsafe { c_string(subject) },
-        issuer: unsafe { c_string(issuer) },
-        fingerprint: unsafe { c_string(fingerprint) },
-        host_mismatch: flags & 0x80 != 0,
-        old_subject: unsafe { optional_c_string(old_subject) },
-        old_issuer: unsafe { optional_c_string(old_issuer) },
-        old_fingerprint: unsafe { optional_c_string(old_fingerprint) },
-    };
-    let (response, receiver) = mpsc::sync_channel(1);
-    if context
-        .output
-        .send_blocking(SessionEvent::CertificateRequest { details, response })
-        .is_err()
-    {
-        return CertificateDecision::Reject.code();
-    }
-    receiver
-        .recv()
-        .unwrap_or(CertificateDecision::Reject)
-        .code()
-}
-
-unsafe fn c_string(value: *const c_char) -> String {
-    if value.is_null() {
-        String::new()
-    } else {
-        unsafe { CStr::from_ptr(value) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-unsafe fn optional_c_string(value: *const c_char) -> Option<String> {
-    if value.is_null() {
+    /// Translates an engine event, returning how the engine run ended once
+    /// it says so.
+    async fn handle_event(
+        &mut self,
+        input: &RdpInputSender,
+        event: RdpOutputEvent,
+    ) -> Option<Outcome> {
+        match event {
+            RdpOutputEvent::Connected => {
+                info!("Connected");
+                if self.reconnecting.take().is_some() {
+                    self.shared.emit(SessionEvent::Reconnected).await;
+                }
+                // The engine defers resizes until Display Control is up.
+                self.shared
+                    .emit(SessionEvent::DisplayControl(!self.no_display_control))
+                    .await;
+            }
+            RdpOutputEvent::Image {
+                buffer,
+                width,
+                height,
+            } => {
+                // 0x00RRGGBB in little endian is B8G8R8X8, which the widget
+                // takes as is.
+                let buffer = buffer.into_iter().flat_map(u32::to_le_bytes).collect();
+                let width = u32::from(width.get());
+                self.shared
+                    .emit(SessionEvent::Frame {
+                        buffer,
+                        width,
+                        height: height.get().into(),
+                        stride: width * 4,
+                    })
+                    .await;
+            }
+            RdpOutputEvent::PointerDefault => self.shared.emit(SessionEvent::CursorDefault).await,
+            RdpOutputEvent::PointerHidden => self.shared.emit(SessionEvent::CursorHidden).await,
+            RdpOutputEvent::PointerBitmap(pointer) => {
+                self.shared
+                    .emit(SessionEvent::Cursor {
+                        data: pointer.bitmap_data.clone(),
+                        width: pointer.width.into(),
+                        height: pointer.height.into(),
+                        hotspot_x: pointer.hotspot_x.into(),
+                        hotspot_y: pointer.hotspot_y.into(),
+                    })
+                    .await;
+            }
+            RdpOutputEvent::DisplayResizeFallback(reason) => {
+                // The engine reconnects with the new size instead; further
+                // resizes would each cost a reconnection, so stop asking.
+                info!(
+                    ?reason,
+                    "Display Control is not available; reconnecting with the new size"
+                );
+                self.no_display_control = true;
+                self.shared.emit(SessionEvent::DisplayControl(false)).await;
+            }
+            RdpOutputEvent::ServerRedirected { target } => {
+                info!(%target, "Server redirected the connection");
+                self.no_display_control = false;
+                self.shared.emit(SessionEvent::DisplayControl(false)).await;
+            }
+            RdpOutputEvent::AutoReconnecting { response, .. } => {
+                if self.reconnecting.is_none() {
+                    self.start_reconnecting("The connection was lost.".into(), true)
+                        .await;
+                }
+                let attempt = self.reconnecting.unwrap_or(0);
+                if !self.wait_for_retry(attempt).await {
+                    // Dropping the response stops the engine's reconnect.
+                    input.request_close();
+                    return Some(Outcome::Ended(TerminationReason::Local));
+                }
+                self.reconnecting = Some(attempt + 1);
+                self.shared
+                    .emit(SessionEvent::ReconnectAttempt {
+                        attempt: attempt + 1,
+                    })
+                    .await;
+                let _ = response.send(AutoReconnectDecision::Continue);
+            }
+            RdpOutputEvent::AutoReconnected => {
+                info!("Restored the session");
+                self.reconnecting = None;
+                self.shared.emit(SessionEvent::Reconnected).await;
+                self.shared
+                    .emit(SessionEvent::DisplayControl(!self.no_display_control))
+                    .await;
+            }
+            RdpOutputEvent::ConnectionFailure(error) => {
+                let mut error = ConnectionError::from(error);
+                if self.certificates.rejected.load(Ordering::Acquire) {
+                    error = ConnectionError {
+                        kind: ErrorKind::CertificateRejected,
+                        message: "The server certificate was not accepted.".into(),
+                    };
+                }
+                return Some(Outcome::Failed(error));
+            }
+            RdpOutputEvent::Terminated(Ok(reason)) => {
+                info!(%reason, "Session terminated");
+                return Some(Outcome::Ended(match reason {
+                    _ if self.shared.stopping() => TerminationReason::Local,
+                    GracefulDisconnectReason::UserInitiated => TerminationReason::Local,
+                    _ => TerminationReason::Remote,
+                }));
+            }
+            RdpOutputEvent::Terminated(Err(error)) => {
+                if self.shared.stopping() {
+                    return Some(Outcome::Ended(TerminationReason::Local));
+                }
+                return Some(Outcome::Interrupted(ConnectionError::other(error_chain(
+                    &error,
+                ))));
+            }
+            RdpOutputEvent::LogonError(info) => info!(?info, "Logon notification"),
+            other => debug!(?other, "Ignoring session output"),
+        }
         None
-    } else {
-        Some(unsafe { c_string(value) })
     }
+
+    fn handle_command(&mut self, input: &RdpInputSender, command: SessionCommand) {
+        match command {
+            SessionCommand::Key { scancode, pressed } => {
+                let mut flags = KeyboardFlags::empty();
+                if !pressed {
+                    flags |= KeyboardFlags::RELEASE;
+                }
+                if scancode & 0x100 != 0 {
+                    flags |= KeyboardFlags::EXTENDED;
+                }
+                if scancode & 0x200 != 0 {
+                    flags |= KeyboardFlags::EXTENDED1;
+                }
+                send_input(
+                    input,
+                    FastPathInputEvent::KeyboardEvent(flags, scancode as u8),
+                );
+            }
+            SessionCommand::Unicode { code, pressed } => {
+                let flags = if pressed {
+                    KeyboardFlags::empty()
+                } else {
+                    KeyboardFlags::RELEASE
+                };
+                send_input(input, FastPathInputEvent::UnicodeKeyboardEvent(flags, code));
+            }
+            SessionCommand::Mouse { flags, x, y } => {
+                send_input(
+                    input,
+                    FastPathInputEvent::MouseEvent(mouse_pdu(flags, x, y)),
+                );
+            }
+            SessionCommand::Resize {
+                width,
+                height,
+                desktop_scale,
+            } => {
+                let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
+                // Used as the initial size of new connections.
+                self.config.width = width;
+                self.config.height = height;
+                self.config.desktop_scale = desktop_scale;
+                let event = RdpInputEvent::Resize {
+                    width: width as u16,
+                    height: height as u16,
+                    scale_factor: desktop_scale,
+                    physical_size: None,
+                };
+                if let Err(error) = input.try_send(event) {
+                    warn!(%error, "Dropping a resize request");
+                }
+            }
+            SessionCommand::ClipboardSetText(text) => {
+                self.set_local_clipboard(input, LocalClipboard::Text(text));
+            }
+            SessionCommand::ClipboardSetFiles(files) => {
+                self.set_local_clipboard(input, LocalClipboard::Files(files));
+            }
+            SessionCommand::ClipboardRequestText => send_clipboard(
+                input,
+                ClipboardMessage::SendInitiatePaste(ClipboardFormatId::CF_UNICODETEXT),
+            ),
+            SessionCommand::ClipboardRequestFiles => {
+                let format = self
+                    .clipboard
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.remote_file_list_format);
+                match format {
+                    Some(format) => {
+                        send_clipboard(input, ClipboardMessage::SendInitiatePaste(format));
+                    }
+                    None => warn!("Remote clipboard does not offer files"),
+                }
+            }
+            // IronRDP releases the lock itself when the remote clipboard
+            // changes or the lock times out.
+            SessionCommand::ClipboardUnlockRemoteFiles => {}
+            SessionCommand::ClipboardRequestFileSize { stream_id, index } => send_clipboard(
+                input,
+                ClipboardMessage::SendFileContentsRequest(FileContentsRequest {
+                    stream_id,
+                    index: index as i32,
+                    flags: FileContentsFlags::SIZE,
+                    position: 0,
+                    requested_size: 8,
+                    data_id: None,
+                }),
+            ),
+            SessionCommand::ClipboardRequestFileContents {
+                stream_id,
+                index,
+                offset,
+                size,
+            } => send_clipboard(
+                input,
+                ClipboardMessage::SendFileContentsRequest(FileContentsRequest {
+                    stream_id,
+                    index: index as i32,
+                    flags: FileContentsFlags::RANGE,
+                    position: offset,
+                    requested_size: size,
+                    data_id: None,
+                }),
+            ),
+            SessionCommand::Disconnect => input.request_graceful_close(),
+            // Only meaningful while a reconnect countdown is running.
+            SessionCommand::ReconnectNow => {}
+        }
+    }
+
+    fn set_local_clipboard(&mut self, input: &RdpInputSender, local: LocalClipboard) {
+        let announcement = local.announcement();
+        if let Ok(mut state) = self.clipboard.lock() {
+            state.local = local;
+        }
+        // Until the channel is ready, the backend announces the content when
+        // the server asks for the format list.
+        if let Some(message) = announcement {
+            send_clipboard(input, message);
+        }
+    }
+
+    /// Waits out the backoff delay before `attempt + 1`, counting down once a
+    /// second. Returns `false` when the user ended the session meanwhile.
+    async fn wait_for_retry(&mut self, attempt: u32) -> bool {
+        let delay = retry_delay(attempt);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(delay.into());
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut aborted = self.shared.aborted.subscribe();
+
+        let mut seconds_left = delay;
+        loop {
+            self.shared
+                .emit(SessionEvent::ReconnectCountdown {
+                    attempt,
+                    seconds_left,
+                })
+                .await;
+            if seconds_left == 0 {
+                return true;
+            }
+            tokio::select! {
+                biased;
+                _ = aborted.wait_for(|aborted| *aborted) => return false,
+                command = self.commands.recv(), if self.commands_open => match command {
+                    Some(SessionCommand::Disconnect) => return false,
+                    None => {
+                        self.commands_open = false;
+                        return false;
+                    }
+                    Some(SessionCommand::ReconnectNow) => return true,
+                    // Input and clipboard traffic is pointless while offline.
+                    Some(_) => continue,
+                },
+                _ = ticker.tick() => {}
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            seconds_left = remaining.as_secs_f64().ceil() as u32;
+        }
+    }
+}
+
+fn send_input(input: &RdpInputSender, event: FastPathInputEvent) {
+    if let Err(error) = input.try_send(RdpInputEvent::FastPath(smallvec![event])) {
+        warn!(%error, "Dropping input");
+    }
+}
+
+/// Hands a clipboard message to the CLIPRDR channel.
+fn send_clipboard(input: &RdpInputSender, message: ClipboardMessage) {
+    if input.send_clipboard(message).is_err() {
+        debug!("Session engine stopped; dropping a clipboard message");
+    }
+}
+
+/// Translates TS_POINTER_EVENT flags as produced by [`super::input`] into a
+/// mouse PDU. Wheel events carry their rotation in the low bits.
+fn mouse_pdu(flags: u16, x: u16, y: u16) -> MousePdu {
+    let wheel = PointerFlags::VERTICAL_WHEEL | PointerFlags::HORIZONTAL_WHEEL;
+    let pointer_flags = PointerFlags::from_bits_retain(flags & 0xfe00);
+    let mut rotation = 0;
+    if pointer_flags.intersects(wheel) {
+        rotation = i16::from(flags as u8);
+        if flags & PointerFlags::WHEEL_NEGATIVE.bits() != 0 {
+            rotation -= 0x100;
+        }
+    }
+    MousePdu {
+        flags: pointer_flags,
+        number_of_wheel_rotation_units: rotation,
+        x_position: x,
+        y_position: y,
+    }
+}
+
+/// Loads the system OpenH264 library for the graphics pipeline, if there is
+/// one. Without it the server falls back to codecs that need no decoder.
+fn h264_decoder() -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
+    const CANDIDATES: [&str; 3] = ["libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"];
+    for candidate in CANDIDATES {
+        match ironrdp_egfx::decode::OpenH264Decoder::from_library_path(std::path::Path::new(
+            candidate,
+        )) {
+            Ok(decoder) => {
+                info!("Using {candidate} for H.264");
+                return Some(Box::new(decoder));
+            }
+            Err(error) => debug!(%error, "Could not load {candidate}"),
+        }
+    }
+    info!("OpenH264 is not available; H.264 is disabled");
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpStream;
 
     #[test]
     fn retry_delay_backs_off_and_then_repeats() {
@@ -1010,19 +1127,71 @@ mod tests {
         assert_eq!(delays, [2, 5, 10, 20, 30, 60, 60, 60]);
     }
 
-    fn error_with_class(class: u32) -> ConnectionError {
+    fn error_of_kind(kind: ErrorKind) -> ConnectionError {
         ConnectionError {
-            code: 0,
-            class,
-            name: String::new(),
+            kind,
             message: String::new(),
         }
     }
 
     #[test]
     fn credential_errors_end_the_reconnect_cycle() {
-        assert!(!error_with_class(1).is_recoverable());
-        assert!(!error_with_class(2).is_recoverable());
-        assert!(error_with_class(0).is_recoverable());
+        assert!(!error_of_kind(ErrorKind::Credentials).is_recoverable());
+        assert!(!error_of_kind(ErrorKind::AccessDenied).is_recoverable());
+        assert!(!error_of_kind(ErrorKind::CertificateRejected).is_recoverable());
+        assert!(error_of_kind(ErrorKind::Other).is_recoverable());
+    }
+
+    #[test]
+    fn mouse_flags_are_translated() {
+        use super::super::input;
+
+        let pdu = mouse_pdu(input::PTR_FLAGS_MOVE, 10, 20);
+        assert_eq!(pdu.flags, PointerFlags::MOVE);
+        assert_eq!(pdu.number_of_wheel_rotation_units, 0);
+        assert_eq!((pdu.x_position, pdu.y_position), (10, 20));
+
+        let pdu = mouse_pdu(input::PTR_FLAGS_BUTTON1 | input::PTR_FLAGS_DOWN, 0, 0);
+        assert_eq!(pdu.flags, PointerFlags::LEFT_BUTTON | PointerFlags::DOWN);
+    }
+
+    #[test]
+    fn wheel_rotation_keeps_its_sign() {
+        let [down] = input::scroll_flags(0.0, 1.0, gtk::gdk::ScrollUnit::Wheel)[..] else {
+            panic!("expected one wheel event");
+        };
+        let pdu = mouse_pdu(down, 0, 0);
+        assert_eq!(pdu.flags, PointerFlags::VERTICAL_WHEEL);
+        assert_eq!(pdu.number_of_wheel_rotation_units, -120);
+
+        let [right] = input::scroll_flags(1.0, 0.0, gtk::gdk::ScrollUnit::Wheel)[..] else {
+            panic!("expected one wheel event");
+        };
+        let pdu = mouse_pdu(right, 0, 0);
+        assert_eq!(pdu.flags, PointerFlags::HORIZONTAL_WHEEL);
+        assert_eq!(pdu.number_of_wheel_rotation_units, 120);
+    }
+
+    use super::super::input;
+
+    /// rustls panics when it cannot pick a crypto provider, which happens as
+    /// soon as dependencies enable more than one.
+    #[test]
+    fn tls_upgrade_selects_a_crypto_provider() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                // Accept and hang up without speaking TLS.
+                drop(listener.accept().await);
+            });
+            let stream = TcpStream::connect(address).await.unwrap();
+            assert!(ironrdp_tls::upgrade(stream, "localhost").await.is_err());
+            server.await.unwrap();
+        });
     }
 }

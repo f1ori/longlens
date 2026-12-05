@@ -38,7 +38,6 @@
         "*.a"
     ],
     "modules" : [
-        "build-aux/freerdp.json",
         {
             "name" : "longlens",
             "builddir" : true,

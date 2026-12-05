@@ -162,9 +162,11 @@ impl Destinations {
         self.items()
             .iter()
             .filter(|dest| {
-                let haystack = format!("{} {} {}", dest.name, dest.hostname, dest.username)
-                    .to_lowercase();
-                terms.iter().all(|term| haystack.contains(&term.to_lowercase()))
+                let haystack =
+                    format!("{} {} {}", dest.name, dest.hostname, dest.username).to_lowercase();
+                terms
+                    .iter()
+                    .all(|term| haystack.contains(&term.to_lowercase()))
             })
             .map(|dest| dest.uuid.clone())
             .collect()

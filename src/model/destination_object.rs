@@ -1,4 +1,4 @@
-/* 
+/*
  * Copyright 2026 Florian Richter
  *
  * This program is free software: you can redistribute it and/or modify
@@ -24,7 +24,6 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConnectionOptions {
@@ -132,7 +131,11 @@ mod imp {
     impl DestinationObject {
         fn compute_display_title(&self) -> String {
             let name = self.obj().name();
-            if name.is_empty() { self.obj().hostname() } else { name }
+            if name.is_empty() {
+                self.obj().hostname()
+            } else {
+                name
+            }
         }
 
         fn compute_display_subtitle(&self) -> String {

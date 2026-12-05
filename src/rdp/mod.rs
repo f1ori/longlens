@@ -18,13 +18,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! GTK widget and FreeRDP session integration.
+//! GTK widget and IronRDP session integration.
 
+mod certificate;
 mod clipboard;
 mod clipboard_codec;
+mod cliprdr;
 mod config;
 mod errors;
-pub(crate) mod ffi;
 mod input;
 mod key_handler;
 mod portal_transfer;

@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Construction of the FreeRDP session configuration.
+//! Construction of the RDP session configuration.
 
 use secrecy::SecretString;
 
@@ -52,15 +52,9 @@ pub fn build_config(
     desktop_scale: u32,
 ) -> SessionConfig {
     let (domain, username) = split_domain(&username);
-    let config_path = gtk::glib::user_config_dir()
+    let known_hosts = gtk::glib::user_config_dir()
         .join("longlens")
-        .join("freerdp");
-    if let Err(error) = std::fs::create_dir_all(&config_path) {
-        tracing::warn!(
-            "Could not create FreeRDP configuration directory {}: {error}",
-            config_path.display()
-        );
-    }
+        .join("known_hosts.json");
 
     SessionConfig {
         hostname,
@@ -68,7 +62,7 @@ pub fn build_config(
         username,
         domain,
         password,
-        config_path,
+        known_hosts,
         width: width.into(),
         height: height.into(),
         desktop_scale,

@@ -20,42 +20,33 @@
 
 use gettextrs::gettext;
 
-use super::session::ConnectionError;
+use super::session::{ConnectionError, ErrorKind};
 
 /// Reports why an established session could not be restored.
 pub(super) fn friendly_termination_error(error: &ConnectionError) -> String {
-    match error.class {
-        1 | 2 => friendly_connection_error(error),
-        _ => format!(
+    match error.kind {
+        ErrorKind::Other => format!(
             "{}\n\n{}",
             gettext("The connection to the server was interrupted and could not be restored."),
-            error_detail(error)
+            error.message
         ),
+        _ => friendly_connection_error(error),
     }
 }
 
 pub(super) fn friendly_connection_error(error: &ConnectionError) -> String {
-    match error.class {
-        1 => gettext(
+    match error.kind {
+        ErrorKind::Credentials => gettext(
             "The username or password is incorrect. Please check your credentials and try again.",
         ),
-        2 => gettext(
+        ErrorKind::AccessDenied => gettext(
             "Access was denied. The username or password may be incorrect, or this account is not allowed to connect.",
         ),
-        _ => format!(
+        ErrorKind::CertificateRejected => gettext("The server certificate was not accepted."),
+        ErrorKind::Other => format!(
             "{}\n\n{}",
             gettext("Could not connect to the server."),
-            error_detail(error)
+            error.message
         ),
     }
-}
-
-fn error_detail(error: &ConnectionError) -> String {
-    if !error.message.is_empty() {
-        return error.message.clone();
-    }
-    if !error.name.is_empty() {
-        return error.name.clone();
-    }
-    format!("FreeRDP error 0x{:08x}", error.code)
 }

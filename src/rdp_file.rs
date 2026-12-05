@@ -18,14 +18,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Parsing of Windows `.rdp` files with FreeRDP.
+//! Parsing of Windows `.rdp` files.
 
-use std::ffi::{CStr, CString};
 use std::path::Path;
 
 use tracing::warn;
-
-use crate::rdp::ffi;
 
 pub struct RdpConnection {
     pub name: String,
@@ -34,25 +31,40 @@ pub struct RdpConnection {
 }
 
 pub fn parse_file(path: &Path) -> Option<RdpConnection> {
-    let path_string = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
-    let mut result = ffi::LLRdpFile::default();
-    let parsed = unsafe { ffi::ll_rdp_file_parse(path_string.as_ptr(), &mut result) } != 0;
-    if !parsed {
-        warn!("Could not parse .rdp file {}", path.display());
+    let contents = match std::fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            warn!("Could not read .rdp file {}: {error}", path.display());
+            return None;
+        }
+    };
+    let parsed = ironrdp_rdpfile::parse(&decode(&contents));
+    if !parsed.errors.is_empty() {
+        warn!(
+            "Ignoring {} malformed lines in {}",
+            parsed.errors.len(),
+            path.display()
+        );
+    }
+    let properties = parsed.properties;
+    let text = |key: &str| -> String {
+        properties
+            .get::<&str>(key)
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    };
+
+    let hostname = text("full address");
+    if hostname.is_empty() {
+        warn!("No address in .rdp file {}", path.display());
         return None;
     }
-
-    let hostname = unsafe { CStr::from_ptr(result.hostname) }
-        .to_string_lossy()
-        .into_owned();
-    let user = unsafe { CStr::from_ptr(result.username) }
-        .to_string_lossy()
-        .into_owned();
-    let domain = unsafe { CStr::from_ptr(result.domain) }
-        .to_string_lossy()
-        .into_owned();
-    let port = result.port;
-    unsafe { ffi::ll_rdp_file_clear(&mut result) };
+    let user = text("username");
+    let domain = text("domain");
+    let port = properties
+        .get::<i64>("server port")
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or(0);
 
     let hostname = if port != 0 && port != 3389 && !hostname.contains(':') {
         format!("{hostname}:{port}")
@@ -75,6 +87,23 @@ pub fn parse_file(path: &Path) -> Option<RdpConnection> {
         hostname,
         username,
     })
+}
+
+/// `.rdp` files written by Windows are UTF-16 with a byte order mark.
+fn decode(contents: &[u8]) -> String {
+    let utf16 = |bytes: &[u8], from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| from([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match contents {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(contents).into_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +151,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(connection.hostname, "host:4000");
+    }
+
+    #[test]
+    fn utf16_files_are_decoded() {
+        let mut contents = vec![0xff, 0xfe];
+        for unit in "full address:s:host\r\nusername:s:dave\r\n".encode_utf16() {
+            contents.extend_from_slice(&unit.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join("longlens-test-utf16.rdp");
+        std::fs::write(&path, contents).unwrap();
+        let connection = parse_file(&path);
+        std::fs::remove_file(path).ok();
+        let connection = connection.unwrap();
+        assert_eq!(connection.hostname, "host");
+        assert_eq!(connection.username, "dave");
     }
 
     #[test]

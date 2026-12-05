@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Pure translation of GDK input into FreeRDP input flags.
+//! Pure translation of GDK input into RDP input flags.
 
 use gtk::gdk;
 use tracing::warn;
@@ -41,7 +41,8 @@ pub fn mouse_button(gdk_button: u32) -> Option<u16> {
     }
 }
 
-/// Translate an XKB keycode to the scancode form accepted by FreeRDP.
+/// Translate an XKB keycode to a scancode; 0x100 marks extended keys and
+/// 0x200 the 0xE1 prefix.
 pub fn key_scancode(keycode: u16) -> Option<u32> {
     match keycode::KeyMap::from_key_mapping(keycode::KeyMapping::Xkb(keycode)) {
         Ok(map) => {
@@ -59,7 +60,7 @@ pub fn key_scancode(keycode: u16) -> Option<u32> {
     }
 }
 
-/// Return FreeRDP wheel flags for each non-zero scroll axis.
+/// Return TS_POINTER_EVENT wheel flags for each non-zero scroll axis.
 pub fn scroll_flags(dx: f64, dy: f64, unit: gdk::ScrollUnit) -> Vec<u16> {
     const WHEEL_DELTA: f64 = 120.0;
     const PIXELS_PER_NOTCH: f64 = 50.0;

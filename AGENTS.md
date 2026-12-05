@@ -1,9 +1,11 @@
 # Long Lens
 
-A minimal RDP client based on Rust, GTK4 and FreeRDP.
+A minimal RDP client based on Rust, GTK4 and IronRDP.
 
-We use the installed FreeRDP 3 client libraries through the C adapter in
-`src/rdp/freerdp_bridge.c`.
+The RDP session is driven by the IronRDP client engine (`ironrdp-client`'s
+`RdpClient`), which handles connecting, server redirection and cookie-based
+reconnection. `src/rdp/session.rs` translates between it and the GTK widget;
+protocol fixes belong in IronRDP, not there.
 
 It uses blueprint files (blp) to describe the UI.
 

@@ -22,7 +22,7 @@ A simple, minimal, and modern RDP client
 * High-DPI display support
 * Fullscreen mode
 * Text and file clipboard sync between local and remote sessions
-* Based on FreeRDP
+* Based on IronRDP
 
 ## How to install
 

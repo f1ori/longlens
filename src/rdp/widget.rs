@@ -178,7 +178,7 @@ mod imp {
                 self.obj().set_state(RdpState::Disconnected);
                 self.obj().emit_by_name::<()>(
                     "connection-failed",
-                    &[&gettext("Could not initialize FreeRDP.")],
+                    &[&gettext("Could not start the RDP session.")],
                 );
                 return;
             };
@@ -215,12 +215,11 @@ mod imp {
                 return;
             }
 
-            // While connecting or reconnecting the worker is often blocked in
-            // a FreeRDP call that cannot be cut short - name resolution and TCP
-            // timeouts take tens of seconds. Ask it to stop, then let go of the
-            // session right away instead of making the user wait on a screen
-            // they have already dismissed. The worker holds its own reference
-            // and frees the native session once it finally returns.
+            // While connecting or reconnecting the worker is often waiting on
+            // the network - name resolution and TCP timeouts take tens of
+            // seconds. Ask it to stop, then let go of the session right away
+            // instead of making the user wait on a screen they have already
+            // dismissed. The worker winds down on its own.
             self.finish_session();
         }
 
@@ -407,10 +406,8 @@ mod imp {
         /// Stops the current session and stops listening to its worker,
         /// without touching the state property.
         ///
-        /// The worker thread may still be inside a blocking FreeRDP call. It
-        /// owns a reference of its own, so the native session outlives this
-        /// and is freed once the worker returns; retiring the generation makes
-        /// sure its remaining events are ignored.
+        /// The worker thread may take a moment to notice the abort; retiring
+        /// the generation makes sure its remaining events are ignored.
         fn abandon_session(&self) {
             if let Some(response) = self.pending_certificate.borrow_mut().take() {
                 let _ = response.send(CertificateDecision::Reject);

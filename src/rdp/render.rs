@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Conversion of FreeRDP framebuffer and pointer data into GDK objects.
+//! Conversion of RDP framebuffer and pointer data into GDK objects.
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};

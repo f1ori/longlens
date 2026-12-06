@@ -398,7 +398,7 @@ async fn start_portal_file_transfer_on_connection(
     let key = portal
         .start_transfer(
             ashpd::documents::file_transfer::StartTransferOptions::default()
-                .set_writeable(false)
+                .set_writable(false)
                 .set_auto_stop(true),
         )
         .await

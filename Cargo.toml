@@ -4,7 +4,7 @@ version = "1.1.3"
 edition = "2024"
 
 [dependencies]
-gettext-rs = { version = "0.7", features = ["gettext-system"] }
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_24"] }
 gdk = { version = "0.11", package = "gdk4", features = ["v4_24"] }
 adw = { version = "0.9.1", package = "libadwaita", features = ["v1_10"] }
@@ -38,13 +38,12 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 #Utils
 anyhow = "1"
 keycode = "1"
-semver = "1"
 tap = "1"
 async-channel = "2.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1", features = ["v4"] }
 secrecy = "0.10"
-oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "documents"] }
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "documents"] }
 async-io = "2"

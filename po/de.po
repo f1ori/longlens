@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: longlens\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 21:36+0000\n"
+"POT-Creation-Date: 2026-12-06 13:35+0000\n"
 "PO-Revision-Date: 2026-06-10 22:24+0200\n"
 "Last-Translator: Florian Richter <florian@richter-es.de>\n"
 "Language-Team: de\n"
@@ -86,9 +86,21 @@ msgstr "Das Passwort im Schlüsselbund speichern"
 msgid "Edit"
 msgstr "Bearbeiten"
 
-#: data/ui/destination_row.blp:23
+#: data/ui/destination_row.blp:24
 msgid "Delete"
 msgstr "Löschen"
+
+#: data/ui/destination_row.blp:52
+msgid "_Edit"
+msgstr "_Bearbeiten"
+
+#: data/ui/destination_row.blp:57
+msgid "D_uplicate"
+msgstr "_Duplizieren"
+
+#: data/ui/destination_row.blp:64
+msgid "_Delete"
+msgstr "_Löschen"
 
 #: data/ui/fullscreen_bar.blp:18
 msgid "Leave fullscreen"
@@ -200,6 +212,20 @@ msgstr "Florian Richter <florian@richter-es.de>"
 #: src/destination_dialog.rs:199
 msgid "Edit Destination"
 msgstr "Ziel bearbeiten"
+
+#. Translators: Name of a duplicated destination; {} is the original name.
+#: src/destinations_page.rs:246
+#, rust-format
+msgid "{} (Copy)"
+msgstr "{} (Kopie)"
+
+#: src/destinations_page.rs:293
+msgid "Destination deleted"
+msgstr "Ziel gelöscht"
+
+#: src/destinations_page.rs:294
+msgid "Undo"
+msgstr "Rückgängig"
 
 #: src/rdp/errors.rs:30
 msgid "The connection to the server was interrupted and could not be restored."
@@ -398,9 +424,3 @@ msgstr ""
 
 #~ msgid "_Dark"
 #~ msgstr "_Dunkel"
-
-#~ msgid "Destination deleted"
-#~ msgstr "Ziel gelöscht"
-
-#~ msgid "Undo"
-#~ msgstr "Rückgängig"

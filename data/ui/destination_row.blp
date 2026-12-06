@@ -6,10 +6,11 @@ template $LlDestinationRow: Adw.ActionRow {
   selectable: false;
 
   [suffix]
-  Button edit_button {
+  Button {
     icon-name: "document-edit-symbolic";
     valign: center;
     tooltip-text: _("Edit");
+    action-name: "row.edit";
 
     styles [
       "flat",
@@ -17,13 +18,51 @@ template $LlDestinationRow: Adw.ActionRow {
   }
 
   [suffix]
-  Button delete_button {
+  Button {
     icon-name: "edit-delete-symbolic";
     valign: center;
     tooltip-text: _("Delete");
+    action-name: "row.delete";
 
     styles [
       "flat",
     ]
+  }
+
+  GestureClick {
+    button: 3;
+    pressed => $handle_secondary_click_pressed() swapped;
+  }
+
+  GestureLongPress {
+    touch-only: true;
+    pressed => $handle_long_press_pressed() swapped;
+  }
+}
+
+PopoverMenu context_menu {
+  menu-model: context_menu_model;
+  has-arrow: false;
+  halign: start;
+}
+
+menu context_menu_model {
+  section {
+    item {
+      label: _("_Edit");
+      action: "row.edit";
+    }
+
+    item {
+      label: _("D_uplicate");
+      action: "row.duplicate";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Delete");
+      action: "row.delete";
+    }
   }
 }

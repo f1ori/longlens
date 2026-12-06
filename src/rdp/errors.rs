@@ -43,6 +43,11 @@ pub(super) fn friendly_connection_error(error: &ConnectionError) -> String {
             "Access was denied. The username or password may be incorrect, or this account is not allowed to connect.",
         ),
         ErrorKind::CertificateRejected => gettext("The server certificate was not accepted."),
+        ErrorKind::Authentication => format!(
+            "{}\n\n{}",
+            gettext("Authentication with the server failed."),
+            error.message
+        ),
         ErrorKind::Other => format!(
             "{}\n\n{}",
             gettext("Could not connect to the server."),

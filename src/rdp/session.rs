@@ -43,7 +43,7 @@ use ironrdp_client::rdp::{
 };
 use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_cliprdr::pdu::{ClipboardFormatId, FileContentsFlags, FileContentsRequest};
-use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
+use ironrdp_connector::{ConnectorError, ConnectorErrorKind, sspi};
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::{MousePdu, PointerFlags};
@@ -185,6 +185,9 @@ pub enum ErrorKind {
     AccessDenied,
     /// The user did not accept the server certificate.
     CertificateRejected,
+    /// Authentication failed for a reason that retrying will not fix, such
+    /// as a Kerberos or protocol error.
+    Authentication,
     /// Network problems and everything else.
     Other,
 }
@@ -214,13 +217,49 @@ impl From<ConnectorError> for ConnectionError {
     fn from(error: ConnectorError) -> Self {
         let kind = match error.kind() {
             ConnectorErrorKind::AccessDenied => ErrorKind::AccessDenied,
-            ConnectorErrorKind::Credssp(_) => ErrorKind::Credentials,
+            ConnectorErrorKind::Credssp(error) => credssp_error_kind(error),
             _ => ErrorKind::Other,
         };
         Self {
             kind,
             message: error_chain(&error),
         }
+    }
+}
+
+/// Classifies a CredSSP failure. Only network trouble is worth retrying:
+/// repeating a rejected logon could lock the account.
+fn credssp_error_kind(error: &sspi::Error) -> ErrorKind {
+    use sspi::credssp::NStatusCode as Status;
+
+    // The status the server reported, if it rejected the logon itself.
+    match error.nstatus {
+        Some(Status::WRONG_PASSWORD)
+        | Some(Status::LOGON_FAILURE)
+        | Some(Status::NO_SUCH_USER)
+        | Some(Status::INVALID_ACCOUNT_NAME) => return ErrorKind::Credentials,
+        Some(Status::ACCOUNT_DISABLED)
+        | Some(Status::ACCOUNT_LOCKED_OUT)
+        | Some(Status::ACCOUNT_RESTRICTION)
+        | Some(Status::INVALID_LOGON_HOURS)
+        | Some(Status::INVALID_WORKSTATION)
+        | Some(Status::LOGON_NOT_GRANTED)
+        | Some(Status::LOGON_TYPE_NOT_GRANTED)
+        | Some(Status::PASSWORD_EXPIRED)
+        | Some(Status::PASSWORD_MUST_CHANGE)
+        | Some(Status::CTX_LOGON_DISABLED) => return ErrorKind::AccessDenied,
+        Some(Status::NO_LOGON_SERVERS)
+        | Some(Status::IO_TIMEOUT)
+        | Some(Status::TRANSACTION_TIMED_OUT) => return ErrorKind::Other,
+        _ => {}
+    }
+    match error.error_type {
+        sspi::ErrorKind::LogonDenied | sspi::ErrorKind::NoCredentials => ErrorKind::Credentials,
+        // I/O errors and an unreachable KDC.
+        sspi::ErrorKind::InternalError | sspi::ErrorKind::NoAuthenticatingAuthority => {
+            ErrorKind::Other
+        }
+        _ => ErrorKind::Authentication,
     }
 }
 
@@ -1139,7 +1178,30 @@ mod tests {
         assert!(!error_of_kind(ErrorKind::Credentials).is_recoverable());
         assert!(!error_of_kind(ErrorKind::AccessDenied).is_recoverable());
         assert!(!error_of_kind(ErrorKind::CertificateRejected).is_recoverable());
+        assert!(!error_of_kind(ErrorKind::Authentication).is_recoverable());
         assert!(error_of_kind(ErrorKind::Other).is_recoverable());
+    }
+
+    #[test]
+    fn credssp_errors_are_classified() {
+        use sspi::credssp::NStatusCode;
+
+        let rejected = |status| {
+            credssp_error_kind(&sspi::Error::new_with_nstatus(
+                sspi::ErrorKind::InvalidToken,
+                "CredSSP server returned an error status",
+                status,
+            ))
+        };
+        assert_eq!(rejected(NStatusCode::LOGON_FAILURE), ErrorKind::Credentials);
+        assert_eq!(rejected(NStatusCode::ACCOUNT_LOCKED_OUT), ErrorKind::AccessDenied);
+        assert_eq!(rejected(NStatusCode::NO_LOGON_SERVERS), ErrorKind::Other);
+
+        let failed = |kind| credssp_error_kind(&sspi::Error::new(kind, "test"));
+        assert_eq!(failed(sspi::ErrorKind::LogonDenied), ErrorKind::Credentials);
+        assert_eq!(failed(sspi::ErrorKind::NoAuthenticatingAuthority), ErrorKind::Other);
+        assert_eq!(failed(sspi::ErrorKind::InternalError), ErrorKind::Other);
+        assert_eq!(failed(sspi::ErrorKind::KdcInvalidRequest), ErrorKind::Authentication);
     }
 
     #[test]

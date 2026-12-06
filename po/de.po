@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: longlens\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-09-27 18:25+0000\n"
+"POT-Creation-Date: 2026-12-05 21:36+0000\n"
 "PO-Revision-Date: 2026-06-10 22:24+0200\n"
 "Last-Translator: Florian Richter <florian@richter-es.de>\n"
 "Language-Team: de\n"
@@ -228,6 +228,10 @@ msgid "The server certificate was not accepted."
 msgstr "Das Serverzertifikat wurde nicht akzeptiert."
 
 #: src/rdp/errors.rs:48
+msgid "Authentication with the server failed."
+msgstr "Die Anmeldung am Server ist fehlgeschlagen."
+
+#: src/rdp/errors.rs:53
 msgid "Could not connect to the server."
 msgstr "Verbindung zum Server konnte nicht hergestellt werden."
 

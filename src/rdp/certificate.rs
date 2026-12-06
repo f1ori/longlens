@@ -93,7 +93,7 @@ fn write(path: &Path, file: &KnownHostsFile) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let data = serde_json::to_vec_pretty(file).map_err(std::io::Error::other)?;
-    std::fs::write(path, data)
+    gtk::glib::file_set_contents(path, &data).map_err(std::io::Error::other)
 }
 
 fn key(host: &str, port: u16) -> String {

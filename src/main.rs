@@ -34,6 +34,7 @@ mod rdp_file;
 mod search_provider;
 mod secrets;
 mod theme_selector;
+mod transfer_bar;
 mod utils;
 mod window;
 

@@ -30,6 +30,7 @@ use tracing::{info, warn};
 
 use super::portal_transfer::PortalFileTransferProvider;
 use super::session::{LocalClipboardFile, RemoteClipboardFile, Session};
+use super::transfer::Transfers;
 use super::{RdpState, RdpWidget};
 
 const REMOTE_FILE_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -40,6 +41,9 @@ pub(in crate::rdp) struct Clipboard {
     last_remote_text: RefCell<Option<String>>,
     suppress_next_announce: Cell<bool>,
     enabled: Cell<bool>,
+    /// The files of another window last offered to this window's server.
+    last_foreign_files: glib::WeakRef<PortalFileTransferProvider>,
+    pub(in crate::rdp) transfers: Transfers,
 }
 
 impl Clipboard {
@@ -51,7 +55,16 @@ impl Clipboard {
         self.enabled.set(enabled);
     }
 
-    pub(in crate::rdp) fn clear_pending(&self) {
+    /// Allows files of another window to be offered again, as a new or restored
+    /// connection starts out without them.
+    pub(in crate::rdp) fn forget_foreign_files(&self) {
+        self.last_foreign_files.set(None);
+    }
+
+    /// Gives up on all running file transfers and their outstanding requests.
+    pub(in crate::rdp) fn cancel_transfers(&self) {
+        // Closing the channels wakes up the transfers, so mark them first.
+        self.transfers.cancel_all();
         self.pending_file_contents.borrow_mut().clear();
     }
 
@@ -138,9 +151,24 @@ impl Clipboard {
             return;
         };
         let clipboard = widget.display().clipboard();
+        let remote_files = remote_files(&clipboard);
+        if let Some(provider) = &remote_files {
+            // Reading these files downloads them. Don't do that only to offer
+            // them back to their own server, and only once for another one.
+            if provider.is_from(widget)
+                || self.last_foreign_files.upgrade().as_ref() == Some(provider)
+            {
+                return;
+            }
+            self.last_foreign_files.set(Some(provider));
+        }
         let widget = widget.downgrade();
         glib::spawn_future_local(async move {
             if let Some(files) = read_clipboard_files(&clipboard).await {
+                // Something else may have been copied during the download.
+                if self::remote_files(&clipboard) != remote_files {
+                    return;
+                }
                 session.set_clipboard_files(files);
                 return;
             }
@@ -148,6 +176,8 @@ impl Clipboard {
             let text = match clipboard.read_text_future().await {
                 Ok(Some(text)) => text.to_string(),
                 Ok(None) => return,
+                // The clipboard holds something other than text.
+                Err(error) if error.matches(gio::IOErrorEnum::NotSupported) => return,
                 Err(error) => {
                     warn!("Could not read local clipboard text: {error}");
                     return;
@@ -179,6 +209,11 @@ impl Clipboard {
             }
         ));
     }
+}
+
+/// The files of a remote session held by the clipboard, if any.
+fn remote_files(clipboard: &gdk::Clipboard) -> Option<PortalFileTransferProvider> {
+    clipboard.content()?.downcast().ok()
 }
 
 async fn read_clipboard_files(clipboard: &gdk::Clipboard) -> Option<Vec<LocalClipboardFile>> {

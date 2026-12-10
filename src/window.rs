@@ -31,6 +31,7 @@ use crate::fullscreen_bar::LlFullscreenBar;
 use crate::model::destination_object::ConnectionOptions;
 use crate::rdp::{RdpState, RdpWidget};
 use crate::theme_selector::LlThemeSelector;
+use crate::transfer_bar::LlTransferBar;
 
 fn stack_page(state: RdpState, n_destinations: u32) -> &'static str {
     if state == RdpState::Connected {
@@ -82,6 +83,8 @@ mod imp {
         pub reconnect_spinner: TemplateChild<adw::Spinner>,
         #[template_child]
         pub reconnect_status_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub transfer_bar: TemplateChild<LlTransferBar>,
         pub connection_controller: OnceCell<Rc<ConnectionController>>,
     }
     #[gtk::template_callbacks]
@@ -111,6 +114,17 @@ mod imp {
         #[template_callback]
         fn handle_reconnect_now_clicked(&self, _button: &gtk::Button) {
             self.rdpwidget.reconnect_now();
+        }
+
+        #[template_callback]
+        fn handle_transfer_cancelled(&self, _bar: &LlTransferBar) {
+            self.rdpwidget.cancel_transfers();
+        }
+
+        #[template_callback]
+        fn handle_transfer_progress_changed(&self, _widget: &RdpWidget) {
+            self.transfer_bar
+                .set_progress(self.rdpwidget.transfer_progress());
         }
 
         /// Reflects the reconnect cycle reported by the RDP widget on the

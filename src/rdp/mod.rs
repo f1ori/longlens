@@ -32,8 +32,10 @@ mod key_handler;
 mod portal_transfer;
 mod render;
 mod session;
+mod transfer;
 mod viewport;
 mod widget;
 
 pub use config::parse_hostname_port;
+pub use transfer::TransferProgress;
 pub use widget::{RdpState, RdpWidget};

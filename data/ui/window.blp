@@ -130,6 +130,7 @@ template $LongLensWindow: Adw.ApplicationWindow {
 
           child: $RdpWidget rdpwidget {
             connection-failed => $handle_connection_failed() swapped;
+            transfer-progress-changed => $handle_transfer_progress_changed() swapped;
           };
         }
       }
@@ -138,6 +139,13 @@ template $LongLensWindow: Adw.ApplicationWindow {
       $LlFullscreenBar fullscreen_bar {
         valign: start;
         halign: center;
+      }
+
+      [overlay]
+      $LlTransferBar transfer_bar {
+        valign: end;
+        halign: center;
+        cancelled => $handle_transfer_cancelled() swapped;
       }
     }
   };

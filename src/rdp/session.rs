@@ -450,6 +450,11 @@ impl Session {
         });
     }
 
+    /// Whether both handles refer to the same session.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     pub fn next_stream_id(&self) -> u32 {
         self.shared.next_stream_id.fetch_add(1, Ordering::Relaxed)
     }

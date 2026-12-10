@@ -37,6 +37,7 @@ use super::key_handler::{KeyHandler, RemoteKeySender};
 use super::session::{
     CertificateDecision, CertificateDetails, Session, SessionEvent, TerminationReason,
 };
+use super::transfer::TransferProgress;
 use super::viewport::{Fit, Viewport};
 use super::{config, input, render};
 
@@ -360,7 +361,8 @@ mod imp {
                     warn!("RDP session interrupted: {detail}");
                     // Keep the texture: the last frame stays on screen behind
                     // the reconnect page and reappears without a black flash.
-                    self.clipboard.clear_pending();
+                    self.clipboard.cancel_transfers();
+                    self.clipboard.forget_foreign_files();
                     if let Some(source_id) = self.resize_timeout.borrow_mut().take() {
                         source_id.remove();
                     }
@@ -423,7 +425,8 @@ mod imp {
             if let Some(source_id) = self.resize_timeout.borrow_mut().take() {
                 source_id.remove();
             }
-            self.clipboard.clear_pending();
+            self.clipboard.cancel_transfers();
+            self.clipboard.forget_foreign_files();
             self.set_reconnect_progress(0, 0);
             self.generation.set(self.generation.get().wrapping_add(1));
         }
@@ -610,6 +613,14 @@ mod imp {
             self.obj().add_controller(controller);
         }
 
+        /// Whether the given session is the one currently shown.
+        pub(in crate::rdp) fn is_current_session(&self, session: &Session) -> bool {
+            self.session
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| current.is_same(session))
+        }
+
         pub(in crate::rdp) fn announce_local_clipboard(&self) {
             self.clipboard.announce_local(
                 &self.obj(),
@@ -727,6 +738,7 @@ mod imp {
                     Signal::builder("connection-failed")
                         .param_types([String::static_type()])
                         .build(),
+                    Signal::builder("transfer-progress-changed").build(),
                 ]
             })
         }
@@ -852,6 +864,15 @@ impl RdpWidget {
 
     pub fn set_connection_options(&self, options: ConnectionOptions) {
         self.imp().apply_connection_options(options, true);
+    }
+
+    /// Progress of the files being copied from the remote, if any.
+    pub fn transfer_progress(&self) -> Option<TransferProgress> {
+        self.imp().clipboard.transfers.progress()
+    }
+
+    pub fn cancel_transfers(&self) {
+        self.imp().clipboard.cancel_transfers();
     }
 
     pub(in crate::rdp) fn announce_local_clipboard(&self) {

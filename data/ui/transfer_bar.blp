@@ -1,0 +1,44 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $LlTransferBar: Adw.Bin {
+  Revealer revealer {
+    transition-type: slide_up;
+
+    child: Box {
+      css-classes: ["osd", "toolbar"];
+      margin-bottom: 24;
+      spacing: 12;
+
+      Box {
+        orientation: vertical;
+        spacing: 6;
+        margin-start: 6;
+        margin-top: 6;
+        margin-bottom: 6;
+
+        Label title {
+          css-classes: ["heading"];
+          xalign: 0;
+        }
+
+        ProgressBar progressbar {
+          width-request: 260;
+        }
+
+        Label size_label {
+          css-classes: ["caption", "numeric"];
+          xalign: 0;
+        }
+      }
+
+      Button {
+        icon-name: "process-stop-symbolic";
+        tooltip-text: _("Cancel");
+        valign: center;
+        focus-on-click: false;
+        clicked => $handle_cancel_clicked() swapped;
+      }
+    };
+  }
+}

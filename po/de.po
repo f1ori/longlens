@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: longlens\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 14:40+0000\n"
+"POT-Creation-Date: 2026-12-10 19:28+0000\n"
 "PO-Revision-Date: 2026-06-10 22:24+0200\n"
 "Last-Translator: Florian Richter <florian@richter-es.de>\n"
 "Language-Team: de\n"
@@ -32,7 +32,7 @@ msgid "New Window"
 msgstr "Neues Fenster"
 
 #: data/ui/certificate_dialog.blp:10 data/ui/destination_dialog.blp:14
-#: data/ui/password_dialog.blp:14 src/window.rs:350
+#: data/ui/password_dialog.blp:14 data/ui/transfer_bar.blp:37 src/window.rs:364
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -148,7 +148,7 @@ msgstr "_Löschen"
 msgid "Leave fullscreen"
 msgstr "Vollbild verlassen"
 
-#: data/ui/fullscreen_bar.blp:29 src/window.rs:102 src/window.rs:521
+#: data/ui/fullscreen_bar.blp:29 src/window.rs:105 src/window.rs:535
 msgid "Close"
 msgstr "Schließen"
 
@@ -186,7 +186,7 @@ msgstr "Dunkler Stil"
 msgid "Long Lens"
 msgstr "Long Lens"
 
-#: data/ui/window.blp:14 src/window.rs:351
+#: data/ui/window.blp:14 src/window.rs:365
 msgid "Disconnect"
 msgstr "Trennen"
 
@@ -218,31 +218,31 @@ msgstr "Verbindung getrennt"
 msgid "Reconnect Now"
 msgstr "Jetzt neu verbinden"
 
-#: data/ui/window.blp:149
+#: data/ui/window.blp:157
 msgid "Add from .rdp File"
 msgstr "Aus .rdp-Datei hinzufügen"
 
-#: data/ui/window.blp:157
+#: data/ui/window.blp:165
 msgid "_New Window"
 msgstr "_Neues Fenster"
 
-#: data/ui/window.blp:168
+#: data/ui/window.blp:176
 msgid "Connection Settings"
 msgstr "Verbindungseinstellungen"
 
-#: data/ui/window.blp:172
+#: data/ui/window.blp:180
 msgid "Clipboard Sync"
 msgstr "Zwischenablage synchronisieren"
 
-#: data/ui/window.blp:177
+#: data/ui/window.blp:185
 msgid "Send Input as Unicode"
 msgstr "Eingabe als Unicode senden"
 
-#: data/ui/window.blp:182
+#: data/ui/window.blp:190
 msgid "Send System Shortcuts to Remote"
 msgstr "System-Tastenkombinationen an Remotesitzung senden"
 
-#: data/ui/window.blp:189
+#: data/ui/window.blp:197
 msgid "_About Long Lens"
 msgstr "_Über Long Lens"
 
@@ -336,41 +336,52 @@ msgstr "Die Anmeldung am Server ist fehlgeschlagen."
 msgid "Could not connect to the server."
 msgstr "Verbindung zum Server konnte nicht hergestellt werden."
 
-#: src/rdp/widget.rs:182
+#: src/rdp/widget.rs:183
 msgid "Could not start the RDP session."
 msgstr "Die RDP-Sitzung konnte nicht gestartet werden."
 
-#: src/window.rs:101
+#: src/transfer_bar.rs:101
+msgid "Copying %d file from the remote to this computer…"
+msgid_plural "Copying %d files from the remote to this computer…"
+msgstr[0] "%d Datei wird vom Remote-Computer auf diesen Computer kopiert…"
+msgstr[1] "%d Dateien werden vom Remote-Computer auf diesen Computer kopiert…"
+
+#. Translators: Progress of a file transfer, e.g. “12.3 MB of 1.2 GB”
+#: src/transfer_bar.rs:109
+msgid "%1$s of %2$s"
+msgstr "%1$s von %2$s"
+
+#: src/window.rs:104
 msgid "Connection error"
 msgstr "Verbindungsfehler"
 
 #. Translators: %s is the destination name, e.g. “Office PC (10.0.0.5)”
-#: src/window.rs:130
+#: src/window.rs:144
 msgid "Lost the connection to “%s”. Your session will be restored."
 msgstr ""
 "Die Verbindung zu „%s“ wurde unterbrochen. Ihre Sitzung wird "
 "wiederhergestellt."
 
 #. Translators: %s is the destination name, e.g. “Office PC (10.0.0.5)”
-#: src/window.rs:133
+#: src/window.rs:147
 msgid "Lost the connection to “%s”."
 msgstr "Die Verbindung zu „%s“ wurde unterbrochen."
 
-#: src/window.rs:141
+#: src/window.rs:155
 msgid "Reconnecting…"
 msgstr "Verbinde neu…"
 
-#: src/window.rs:144
+#: src/window.rs:158
 msgid "Retrying in %d second…"
 msgid_plural "Retrying in %d seconds…"
 msgstr[0] "Neuer Versuch in %d Sekunde…"
 msgstr[1] "Neuer Versuch in %d Sekunden…"
 
-#: src/window.rs:345
+#: src/window.rs:359
 msgid "Disconnect?"
 msgstr "Trennen?"
 
-#: src/window.rs:347
+#: src/window.rs:361
 msgid ""
 "You are currently connected to a remote session. Do you want to disconnect "
 "and close?"
@@ -378,19 +389,19 @@ msgstr ""
 "Sie sind derzeit mit einer Remote-Sitzung verbunden. Möchten Sie die "
 "Verbindung trennen und schließen?"
 
-#: src/window.rs:423
+#: src/window.rs:437
 msgid "RDP Files"
 msgstr "RDP-Dateien"
 
-#: src/window.rs:429
+#: src/window.rs:443
 msgid "Open .rdp File"
 msgstr ".rdp-Datei öffnen"
 
-#: src/window.rs:516
+#: src/window.rs:530
 msgid "Could not open .rdp file"
 msgstr ".rdp-Datei konnte nicht geöffnet werden"
 
-#: src/window.rs:518
+#: src/window.rs:532
 msgid "The file could not be read or contains no valid connection."
 msgstr ""
 "Die Datei konnte nicht gelesen werden oder enthält keine gültige Verbindung."

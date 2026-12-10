@@ -9,6 +9,7 @@ foreach name : [
   'fullscreen_bar',
   'password_dialog',
   'theme_selector',
+  'transfer_bar',
   'window',
 ]
   blueprints += custom_target(name + '.ui',

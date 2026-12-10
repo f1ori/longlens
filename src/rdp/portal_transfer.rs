@@ -29,8 +29,9 @@ use std::io::Write;
 use std::sync::OnceLock;
 use tracing::{info, warn};
 
-use super::RdpWidget;
 use super::session::{RemoteClipboardFile, Session};
+use super::transfer::TransferGuard;
+use super::{RdpState, RdpWidget};
 
 glib::wrapper! {
     pub struct PortalFileTransferProvider(ObjectSubclass<portal_provider::PortalFileTransferProvider>)
@@ -58,6 +59,15 @@ impl PortalFileTransferProvider {
                 files,
             }));
         provider
+    }
+
+    /// Whether the files come from the remote shown by the given widget.
+    pub(super) fn is_from(&self, widget: &RdpWidget) -> bool {
+        self.imp()
+            .state
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.widget.upgrade().as_ref() == Some(widget))
     }
 }
 
@@ -174,6 +184,15 @@ async fn download_remote_files_for_portal(
         count = files.len(),
         "Preparing on-demand remote clipboard download"
     );
+    if widget.state() != RdpState::Connected {
+        warn!("Remote clipboard files are unavailable while disconnected");
+        return None;
+    }
+    // The clipboard may still offer files of an earlier connection.
+    if !widget.imp().is_current_session(session) {
+        warn!("Remote clipboard files belong to a session that has ended");
+        return None;
+    }
     let dir = glib::user_cache_dir()
         .join("longlens")
         .join("clipboard")
@@ -186,6 +205,14 @@ async fn download_remote_files_for_portal(
     info!(path = %dir.display(), "Created remote clipboard temp directory");
     let mut out_files = Vec::new();
     let mut used_names = HashMap::new();
+    let regular_files = || files.iter().filter(|file| !file.is_directory);
+    let transfer = TransferGuard::new(
+        widget,
+        regular_files().count() as u32,
+        regular_files().map(|file| file.size).sum(),
+    );
+    // Bytes of the files already dealt with.
+    let mut finished = 0u64;
     for (index, file) in files.iter().enumerate() {
         info!(index, name = %file.name, size = file.size, is_directory = file.is_directory, "Downloading remote clipboard file");
         if file.is_directory {
@@ -212,6 +239,9 @@ async fn download_remote_files_for_portal(
             }
         };
 
+        if transfer.cancelled() {
+            break;
+        }
         let size_stream_id = session.next_stream_id();
         let (size_sender, size_receiver) = async_channel::bounded(1);
         register_pending_file_contents(widget, size_stream_id, size_sender);
@@ -231,20 +261,23 @@ async fn download_remote_files_for_portal(
                 len = data.len(),
                 "Unexpected remote clipboard file size response"
             ),
+            Err(_) if transfer.cancelled() => break,
             Err(error) => {
                 warn!(index, error = %error, "Could not receive remote clipboard file size")
             }
         }
 
         let mut offset = 0u64;
-        while offset < file.size {
-            let size = REMOTE_FILE_CHUNK_SIZE.min((file.size - offset) as u32);
+        while offset < file.size && !transfer.cancelled() {
+            let size = (file.size - offset).min(REMOTE_FILE_CHUNK_SIZE.into()) as u32;
             let stream_id = session.next_stream_id();
             let (sender, receiver) = async_channel::bounded(1);
             register_pending_file_contents(widget, stream_id, sender);
             session.request_clipboard_file_contents(stream_id, index as u32, offset, size);
             let data = match receiver.recv().await {
                 Ok(data) => data,
+                // Cancelling closes the channel.
+                Err(_) if transfer.cancelled() => break,
                 Err(error) => {
                     warn!("Could not receive remote clipboard file data: {error}");
                     break;
@@ -259,6 +292,7 @@ async fn download_remote_files_for_portal(
                 break;
             }
             offset += data.len() as u64;
+            transfer.set_received(finished + offset);
             info!(
                 index,
                 offset,
@@ -267,6 +301,10 @@ async fn download_remote_files_for_portal(
             );
         }
 
+        if transfer.cancelled() {
+            break;
+        }
+        finished += file.size;
         if offset == file.size {
             info!(index, path = %path.display(), "Completed remote clipboard file download");
             drop(out);
@@ -285,6 +323,14 @@ async fn download_remote_files_for_portal(
                 "Remote clipboard file download incomplete"
             );
         }
+    }
+
+    if transfer.cancelled() {
+        info!("Remote clipboard download cancelled");
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            warn!("Could not remove clipboard temp directory: {error}");
+        }
+        return None;
     }
 
     info!(

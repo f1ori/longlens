@@ -1,0 +1,269 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $LongLensCertificateDialog: Adw.AlertDialog {
+  prefer-wide-layout: true;
+  default-response: "cancel";
+  close-response: "cancel";
+
+  responses [
+    cancel: _("Cancel"),
+    once: _("Trust Once"),
+    always: _("Trust and Remember") suggested,
+  ]
+
+  extra-child: Box {
+    orientation: vertical;
+    spacing: 18;
+
+    Label mismatch_label {
+      label: _("The certificate name does not match this server.");
+      visible: false;
+      wrap: true;
+      justify: center;
+
+      styles ["warning"]
+    }
+
+    Grid table {
+      row-spacing: 6;
+      column-spacing: 12;
+
+      Label previous_heading {
+        label: C_("certificate", "Previous");
+        visible: false;
+        xalign: 0;
+
+        layout {
+          column: 1;
+          row: 0;
+        }
+
+        styles ["heading"]
+      }
+
+      Label current_heading {
+        label: C_("certificate", "New");
+        visible: false;
+        xalign: 0;
+
+        layout {
+          column: 2;
+          row: 0;
+        }
+
+        styles ["heading"]
+      }
+
+      Label {
+        label: _("Subject");
+        xalign: 1;
+        yalign: 0;
+
+        layout {
+          column: 0;
+          row: 1;
+        }
+
+        styles ["dimmed"]
+      }
+
+      Label previous_subject {
+        visible: false;
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 1;
+          row: 1;
+        }
+      }
+
+      Label current_subject {
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 2;
+          row: 1;
+        }
+      }
+
+      Label {
+        label: _("Issuer");
+        xalign: 1;
+        yalign: 0;
+
+        layout {
+          column: 0;
+          row: 2;
+        }
+
+        styles ["dimmed"]
+      }
+
+      Label previous_issuer {
+        visible: false;
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 1;
+          row: 2;
+        }
+      }
+
+      Label current_issuer {
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 2;
+          row: 2;
+        }
+      }
+
+      Label {
+        label: _("Valid From");
+        xalign: 1;
+        yalign: 0;
+
+        layout {
+          column: 0;
+          row: 3;
+        }
+
+        styles ["dimmed"]
+      }
+
+      Label previous_not_before {
+        visible: false;
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 1;
+          row: 3;
+        }
+      }
+
+      Label current_not_before {
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 2;
+          row: 3;
+        }
+      }
+
+      Label {
+        label: _("Valid Until");
+        xalign: 1;
+        yalign: 0;
+
+        layout {
+          column: 0;
+          row: 4;
+        }
+
+        styles ["dimmed"]
+      }
+
+      Label previous_not_after {
+        visible: false;
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 1;
+          row: 4;
+        }
+      }
+
+      Label current_not_after {
+        xalign: 0;
+        yalign: 0;
+        width-chars: 12;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 25;
+
+        layout {
+          column: 2;
+          row: 4;
+        }
+      }
+
+      Label {
+        label: _("Fingerprint");
+        xalign: 1;
+        yalign: 0;
+
+        layout {
+          column: 0;
+          row: 5;
+        }
+
+        styles ["dimmed"]
+      }
+
+      Label previous_fingerprint {
+        visible: false;
+        xalign: 0;
+        yalign: 0;
+        wrap: true;
+        wrap-mode: word;
+
+        layout {
+          column: 1;
+          row: 5;
+        }
+
+        styles ["monospace", "caption"]
+      }
+
+      Label current_fingerprint {
+        xalign: 0;
+        yalign: 0;
+        wrap: true;
+        wrap-mode: word;
+
+        layout {
+          column: 2;
+          row: 5;
+        }
+
+        styles ["monospace", "caption"]
+      }
+    }
+  };
+}

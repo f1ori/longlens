@@ -29,7 +29,7 @@ ironrdp-tls = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", f
 # Not used directly: selects the ring provider for the engine's HTTP client.
 ironrdp-tokio = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", features = ["reqwest-rustls-ring"] }
 sha2 = "0.11"
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", default-features = false, features = ["pem", "std"] }
 
 # Logging
 tracing = { version = "0.1", features = ["log"] }

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: longlens\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 13:35+0000\n"
+"POT-Creation-Date: 2026-12-06 14:40+0000\n"
 "PO-Revision-Date: 2026-06-10 22:24+0200\n"
 "Last-Translator: Florian Richter <florian@richter-es.de>\n"
 "Language-Team: de\n"
@@ -31,16 +31,58 @@ msgstr "RDP;Remote;Fernzugriff;Fernwartung;Desktop;Remotedesktop;Client;GTK;Wind
 msgid "New Window"
 msgstr "Neues Fenster"
 
+#: data/ui/certificate_dialog.blp:10 data/ui/destination_dialog.blp:14
+#: data/ui/password_dialog.blp:14 src/window.rs:350
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: data/ui/certificate_dialog.blp:11
+msgid "Trust Once"
+msgstr "Einmal vertrauen"
+
+#: data/ui/certificate_dialog.blp:12
+msgid "Trust and Remember"
+msgstr "Vertrauen und merken"
+
+#: data/ui/certificate_dialog.blp:20
+msgid "The certificate name does not match this server."
+msgstr "Der Zertifikatsname stimmt nicht mit diesem Server überein."
+
+#: data/ui/certificate_dialog.blp:33
+msgctxt "certificate"
+msgid "Previous"
+msgstr "Bisher"
+
+#: data/ui/certificate_dialog.blp:46
+msgctxt "certificate"
+msgid "New"
+msgstr "Neu"
+
+#: data/ui/certificate_dialog.blp:59
+msgid "Subject"
+msgstr "Inhaber"
+
+#: data/ui/certificate_dialog.blp:101
+msgid "Issuer"
+msgstr "Aussteller"
+
+#: data/ui/certificate_dialog.blp:143
+msgid "Valid From"
+msgstr "Gültig ab"
+
+#: data/ui/certificate_dialog.blp:185
+msgid "Valid Until"
+msgstr "Gültig bis"
+
+#: data/ui/certificate_dialog.blp:227
+msgid "Fingerprint"
+msgstr "Fingerabdruck"
+
 #. Translators: Big label button to create the first destination if none exists
 #: data/ui/destination_dialog.blp:5 data/ui/window.blp:57
 #: src/destination_dialog.rs:201
 msgid "Add Destination"
 msgstr "Ziel hinzufügen"
-
-#: data/ui/destination_dialog.blp:14 data/ui/password_dialog.blp:14
-#: src/rdp/widget.rs:535 src/window.rs:350
-msgid "Cancel"
-msgstr "Abbrechen"
 
 #: data/ui/destination_dialog.blp:20
 msgid "Save & Connect"
@@ -227,6 +269,39 @@ msgstr "Ziel gelöscht"
 msgid "Undo"
 msgstr "Rückgängig"
 
+#: src/rdp/certificate_dialog.rs:150
+msgid "The server certificate has changed"
+msgstr "Das Serverzertifikat hat sich geändert"
+
+#: src/rdp/certificate_dialog.rs:152
+#, rust-format
+msgid ""
+"“{}” presented a different certificate than the one you trusted before. The "
+"server may have renewed it, or someone may be intercepting the connection."
+msgstr ""
+"„{}“ verwendet ein anderes Zertifikat als das, dem Sie bisher vertraut "
+"haben. Möglicherweise wurde es vom Server erneuert, oder jemand fängt die "
+"Verbindung ab."
+
+#: src/rdp/certificate_dialog.rs:157
+msgid "Untrusted server certificate"
+msgstr "Nicht vertrauenswürdiges Serverzertifikat"
+
+#: src/rdp/certificate_dialog.rs:159
+#, rust-format
+msgid ""
+"The identity of “{}” could not be verified. Only continue if you recognize "
+"this certificate."
+msgstr ""
+"Die Identität von „{}“ konnte nicht überprüft werden. Fahren Sie nur fort, "
+"wenn Sie dieses Zertifikat kennen."
+
+#. Translators: date format of a certificate's validity, see
+#. https://docs.gtk.org/glib/method.DateTime.format.html
+#: src/rdp/certificate_dialog.rs:193
+msgid "%B %-e, %Y"
+msgstr "%-e. %B %Y"
+
 #: src/rdp/errors.rs:30
 msgid "The connection to the server was interrupted and could not be restored."
 msgstr ""
@@ -261,61 +336,9 @@ msgstr "Die Anmeldung am Server ist fehlgeschlagen."
 msgid "Could not connect to the server."
 msgstr "Verbindung zum Server konnte nicht hergestellt werden."
 
-#: src/rdp/widget.rs:181
+#: src/rdp/widget.rs:182
 msgid "Could not start the RDP session."
 msgstr "Die RDP-Sitzung konnte nicht gestartet werden."
-
-#: src/rdp/widget.rs:491
-msgid "The server certificate has changed"
-msgstr "Das Serverzertifikat hat sich geändert"
-
-#: src/rdp/widget.rs:493
-msgid "Untrusted server certificate"
-msgstr "Nicht vertrauenswürdiges Serverzertifikat"
-
-#: src/rdp/widget.rs:497
-msgid "Server"
-msgstr "Server"
-
-#: src/rdp/widget.rs:500
-msgid "Subject"
-msgstr "Inhaber"
-
-#: src/rdp/widget.rs:502
-msgid "Issuer"
-msgstr "Aussteller"
-
-#: src/rdp/widget.rs:504
-msgid "Fingerprint"
-msgstr "Fingerabdruck"
-
-#: src/rdp/widget.rs:510
-msgid "Common name"
-msgstr "Allgemeiner Name"
-
-#: src/rdp/widget.rs:517
-msgid "The certificate name does not match this server."
-msgstr "Der Zertifikatsname stimmt nicht mit diesem Server überein."
-
-#: src/rdp/widget.rs:521
-msgid "Previous fingerprint"
-msgstr "Vorheriger Fingerabdruck"
-
-#: src/rdp/widget.rs:526
-msgid "Previous subject"
-msgstr "Vorheriger Inhaber"
-
-#: src/rdp/widget.rs:531
-msgid "Previous issuer"
-msgstr "Vorheriger Aussteller"
-
-#: src/rdp/widget.rs:536
-msgid "Trust Once"
-msgstr "Einmal vertrauen"
-
-#: src/rdp/widget.rs:537
-msgid "Trust and Remember"
-msgstr "Vertrauen und merken"
 
 #: src/window.rs:101
 msgid "Connection error"
@@ -371,56 +394,3 @@ msgstr ".rdp-Datei konnte nicht geöffnet werden"
 msgid "The file could not be read or contains no valid connection."
 msgstr ""
 "Die Datei konnte nicht gelesen werden oder enthält keine gültige Verbindung."
-
-#~ msgid "Could not initialize FreeRDP."
-#~ msgstr "FreeRDP konnte nicht initialisiert werden."
-
-#~ msgid "End Session"
-#~ msgstr "Sitzung beenden"
-
-#~ msgid "Forward Unicode Characters"
-#~ msgstr "Unicode-Zeichen weiterleiten"
-
-#~ msgid "Synchronize the local and remote clipboards"
-#~ msgstr "Lokale und entfernte Zwischenablage synchronisieren"
-
-#~ msgid ""
-#~ "Send characters instead of physical keycodes. Useful for mismatched "
-#~ "keyboard layouts, but shortcuts may stop working."
-#~ msgstr ""
-#~ "Zeichen statt physischer Tastencodes senden. Nützlich bei "
-#~ "unterschiedlichen Tastaturbelegungen, aber Tastenkombinationen "
-#~ "funktionieren möglicherweise nicht mehr."
-
-#~ msgid ""
-#~ "Let the remote session receive system shortcuts such as Super or Alt+Tab."
-#~ msgstr ""
-#~ "Der Remotesitzung System-Tastenkombinationen wie Super oder Alt+Tab "
-#~ "senden."
-
-#~ msgid "Save"
-#~ msgstr "Speichern"
-
-#~ msgid "Clipboard sync, sound playback, and keyboard input"
-#~ msgstr "Zwischenablage, Audiowiedergabe und Tastatureingabe"
-
-#~ msgid "More Options"
-#~ msgstr "Weitere Optionen"
-
-#~ msgid "Forward sound"
-#~ msgstr "Audio weiterleiten"
-
-#~ msgid "More"
-#~ msgstr "Mehr"
-
-#~ msgid "_Theme"
-#~ msgstr "_Erscheinungsbild"
-
-#~ msgid "_System Default"
-#~ msgstr "_Systemstandard"
-
-#~ msgid "_Light"
-#~ msgstr "_Hell"
-
-#~ msgid "_Dark"
-#~ msgstr "_Dunkel"

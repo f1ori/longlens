@@ -1,6 +1,7 @@
 # List of source files containing translatable strings.
 # Please keep this file sorted alphabetically.
 data/de.f1ori.longlens.desktop.in.in
+data/ui/certificate_dialog.blp
 data/ui/destination_dialog.blp
 data/ui/destination_row.blp
 data/ui/destinations_page.blp
@@ -11,6 +12,7 @@ data/ui/window.blp
 src/about_dialog.rs
 src/destination_dialog.rs
 src/destinations_page.rs
+src/rdp/certificate_dialog.rs
 src/rdp/errors.rs
 src/rdp/widget.rs
 src/theme_selector.rs

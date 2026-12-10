@@ -21,6 +21,7 @@
 //! GTK widget and IronRDP session integration.
 
 mod certificate;
+mod certificate_dialog;
 mod clipboard;
 mod clipboard_codec;
 mod cliprdr;

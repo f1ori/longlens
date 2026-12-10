@@ -30,6 +30,7 @@ use tracing::{info, warn};
 
 use crate::model::destination_object::ConnectionOptions;
 
+use super::certificate_dialog::CertificateDialog;
 use super::clipboard::Clipboard;
 use super::errors::{friendly_connection_error, friendly_termination_error};
 use super::key_handler::{KeyHandler, RemoteKeySender};
@@ -487,58 +488,8 @@ mod imp {
                 let _ = previous.send(CertificateDecision::Reject);
             }
 
-            let heading = if details.changed() {
-                gettext("The server certificate has changed")
-            } else {
-                gettext("Untrusted server certificate")
-            };
-            let mut body = format!(
-                "{}: {}:{}\n{}: {}\n{}: {}\n{}: {}",
-                gettext("Server"),
-                details.host,
-                details.port,
-                gettext("Subject"),
-                details.subject,
-                gettext("Issuer"),
-                details.issuer,
-                gettext("Fingerprint"),
-                details.fingerprint
-            );
-            if !details.common_name.is_empty() {
-                body.push_str(&format!(
-                    "\n{}: {}",
-                    gettext("Common name"),
-                    details.common_name
-                ));
-            }
-            if details.host_mismatch {
-                body.push_str(&format!(
-                    "\n\n{}",
-                    gettext("The certificate name does not match this server.")
-                ));
-            }
-            if let Some(old) = details.old_fingerprint.as_deref() {
-                body.push_str(&format!("\n{}: {}", gettext("Previous fingerprint"), old));
-            }
-            if let Some(old_subject) = details.old_subject.as_deref() {
-                body.push_str(&format!(
-                    "\n{}: {}",
-                    gettext("Previous subject"),
-                    old_subject
-                ));
-            }
-            if let Some(old_issuer) = details.old_issuer.as_deref() {
-                body.push_str(&format!("\n{}: {}", gettext("Previous issuer"), old_issuer));
-            }
-
-            let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
-            dialog.add_response("cancel", &gettext("Cancel"));
-            dialog.add_response("once", &gettext("Trust Once"));
-            dialog.add_response("always", &gettext("Trust and Remember"));
-            dialog.set_response_appearance("always", adw::ResponseAppearance::Suggested);
-            dialog.set_default_response(Some("cancel"));
-            dialog.set_close_response("cancel");
             let parent = self.obj().root().and_downcast::<gtk::Window>();
+            let dialog = CertificateDialog::new(&details, parent.as_ref());
 
             glib::spawn_future_local(glib::clone!(
                 #[weak(rename_to = imp)]

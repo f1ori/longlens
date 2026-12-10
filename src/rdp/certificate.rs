@@ -21,7 +21,7 @@
 //! Trust-on-first-use store for RDP server certificates.
 //!
 //! RDP servers almost always present self-signed certificates, so instead of
-//! validating a chain we remember the fingerprint the user accepted for each
+//! validating a chain we remember the certificate the user accepted for each
 //! `host:port` and ask again when it changes.
 
 use std::collections::BTreeMap;
@@ -31,17 +31,43 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 use x509_cert::Certificate;
-use x509_cert::der::Encode;
+use x509_cert::der::pem::LineEnding;
+use x509_cert::der::{DecodePem, Encode, EncodePem};
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::time::Time;
 
 use super::session::CertificateDetails;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct KnownCertificate {
+/// The parts of a certificate that are compared and shown to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateInfo {
     pub fingerprint: String,
     pub subject: String,
     pub issuer: String,
+    /// Start of the validity period in Unix time.
+    pub not_before: i64,
+    /// End of the validity period in Unix time.
+    pub not_after: i64,
+}
+
+impl From<&Certificate> for CertificateInfo {
+    fn from(certificate: &Certificate) -> Self {
+        let tbs = certificate.tbs_certificate();
+        Self {
+            fingerprint: fingerprint(certificate),
+            subject: tbs.subject().to_string(),
+            issuer: tbs.issuer().to_string(),
+            not_before: unix_time(tbs.validity().not_before),
+            not_after: unix_time(tbs.validity().not_after),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct KnownCertificate {
+    /// The certificate in PEM encoding.
+    certificate: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -72,13 +98,25 @@ impl KnownHosts {
         }
     }
 
-    pub fn get(&self, host: &str, port: u16) -> Option<KnownCertificate> {
-        self.load().hosts.remove(&key(host, port))
+    pub fn get(&self, host: &str, port: u16) -> Option<CertificateInfo> {
+        let known = self.load().hosts.remove(&key(host, port))?;
+        Certificate::from_pem(known.certificate)
+            .inspect_err(|error| warn!("Could not parse the certificate of {host}: {error}"))
+            .ok()
+            .map(|certificate| (&certificate).into())
     }
 
-    pub fn remember(&self, host: &str, port: u16, certificate: KnownCertificate) {
+    pub fn remember(&self, host: &str, port: u16, certificate: &Certificate) {
+        let certificate = match certificate.to_pem(LineEnding::LF) {
+            Ok(certificate) => certificate,
+            Err(error) => {
+                warn!("Could not encode the certificate of {host}: {error}");
+                return;
+            }
+        };
         let mut file = self.load();
-        file.hosts.insert(key(host, port), certificate);
+        file.hosts
+            .insert(key(host, port), KnownCertificate { certificate });
         if let Err(error) = write(&self.path, &file) {
             warn!(
                 "Could not store server certificate in {}: {error}",
@@ -110,34 +148,24 @@ pub(super) fn fingerprint(certificate: &Certificate) -> String {
         .join(":")
 }
 
-pub(super) fn known_certificate(certificate: &Certificate) -> KnownCertificate {
-    let tbs = certificate.tbs_certificate();
-    KnownCertificate {
-        fingerprint: fingerprint(certificate),
-        subject: tbs.subject().to_string(),
-        issuer: tbs.issuer().to_string(),
-    }
+fn unix_time(time: Time) -> i64 {
+    // X.509 dates end in the year 9999, far below the limit.
+    time.to_unix_duration().as_secs() as i64
 }
 
 pub(super) fn details(
     host: &str,
     port: u16,
     certificate: &Certificate,
-    previous: Option<KnownCertificate>,
+    previous: Option<CertificateInfo>,
 ) -> CertificateDetails {
-    let current = known_certificate(certificate);
     let names = certificate_names(certificate);
     CertificateDetails {
         host: host.to_owned(),
         port,
-        common_name: common_name(certificate).unwrap_or_default(),
-        subject: current.subject,
-        issuer: current.issuer,
-        fingerprint: current.fingerprint,
         host_mismatch: !names.iter().any(|name| name_matches(name, host)),
-        old_subject: previous.as_ref().map(|old| old.subject.clone()),
-        old_issuer: previous.as_ref().map(|old| old.issuer.clone()),
-        old_fingerprint: previous.map(|old| old.fingerprint),
+        current: certificate.into(),
+        previous,
     }
 }
 
@@ -205,6 +233,21 @@ fn name_matches(pattern: &str, host: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// An arbitrary public root certificate.
+    const CERTIFICATE: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n\
+MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n\
+Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n\
+A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n\
+Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n\
+ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n\
+QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n\
+ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n\
+BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n\
+YyRIHN8wfdVoOw==\n\
+-----END CERTIFICATE-----\n";
+
     #[test]
     fn names_match_exactly_and_by_wildcard() {
         assert!(name_matches("server.example.com", "SERVER.example.com"));
@@ -227,14 +270,26 @@ mod tests {
         ));
         let hosts = KnownHosts::new(path.clone());
         assert_eq!(hosts.get("host", 3389), None);
-        let certificate = KnownCertificate {
-            fingerprint: "AA:BB".into(),
-            subject: "CN=host".into(),
-            issuer: "CN=host".into(),
-        };
-        hosts.remember("Host", 3389, certificate.clone());
-        assert_eq!(hosts.get("host", 3389), Some(certificate));
+        let certificate = Certificate::from_pem(CERTIFICATE).unwrap();
+        hosts.remember("Host", 3389, &certificate);
+        assert_eq!(hosts.get("host", 3389), Some((&certificate).into()));
         assert_eq!(hosts.get("host", 3390), None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn file_of_older_versions_counts_as_empty() {
+        let path = std::env::temp_dir().join(format!(
+            "longlens-known-hosts-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"hosts":{"host:3389":{"fingerprint":"AA","subject":"CN=a","issuer":"CN=b"}}}"#,
+        )
+        .unwrap();
+        let hosts = KnownHosts::new(path.clone());
+        assert_eq!(hosts.get("host", 3389), None);
         std::fs::remove_file(path).ok();
     }
 }

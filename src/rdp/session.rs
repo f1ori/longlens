@@ -53,7 +53,7 @@ use smallvec::smallvec;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use super::certificate::{self, KnownHosts};
+use super::certificate::{self, CertificateInfo, KnownHosts};
 use super::cliprdr::{BackendFactory as ClipboardBackendFactory, ClipboardState, LocalClipboard};
 
 #[derive(Debug)]
@@ -74,20 +74,10 @@ pub struct SessionConfig {
 pub struct CertificateDetails {
     pub host: String,
     pub port: u16,
-    pub common_name: String,
-    pub subject: String,
-    pub issuer: String,
-    pub fingerprint: String,
     pub host_mismatch: bool,
-    pub old_subject: Option<String>,
-    pub old_issuer: Option<String>,
-    pub old_fingerprint: Option<String>,
-}
-
-impl CertificateDetails {
-    pub fn changed(&self) -> bool {
-        self.old_fingerprint.is_some()
-    }
+    pub current: CertificateInfo,
+    /// The certificate trusted so far, if the server now presents another one.
+    pub previous: Option<CertificateInfo>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -535,7 +525,7 @@ impl CertificateCheck {
             }
         };
         let (host, port) = split_endpoint(endpoint, self.port);
-        let current = certificate::known_certificate(&certificate);
+        let current = CertificateInfo::from(&certificate);
         if self
             .trusted_once
             .lock()
@@ -585,7 +575,7 @@ impl CertificateCheck {
                 true
             }
             CertificateDecision::TrustPermanently => {
-                self.known_hosts.remember(&host, port, current);
+                self.known_hosts.remember(&host, port, &certificate);
                 true
             }
         }

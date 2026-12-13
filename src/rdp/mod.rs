@@ -27,6 +27,7 @@ mod clipboard_codec;
 mod cliprdr;
 mod config;
 mod errors;
+mod ffmpeg;
 mod framebuffer;
 mod input;
 mod key_handler;

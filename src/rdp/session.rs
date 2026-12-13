@@ -32,7 +32,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc as std_mpsc};
 use std::time::Duration;
 
 use ironrdp_client::config::{ClipboardType, ConfigBuilder, Destination};
@@ -45,6 +45,7 @@ use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_cliprdr::pdu::{ClipboardFormatId, FileContentsFlags, FileContentsRequest};
 use ironrdp_connector::{ConnectorError, ConnectorErrorKind, sspi};
 use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
+use ironrdp_egfx::decode::{DecoderResult, YuvMatrix};
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::{MousePdu, PointerFlags};
 use ironrdp_session::GracefulDisconnectReason;
@@ -55,6 +56,7 @@ use tracing::{debug, info, warn};
 
 use super::certificate::{self, CertificateInfo, KnownHosts};
 use super::cliprdr::{BackendFactory as ClipboardBackendFactory, ClipboardState, LocalClipboard};
+use super::ffmpeg::FfmpegH264Decoder;
 use super::framebuffer::Framebuffer;
 
 #[derive(Debug)]
@@ -752,9 +754,7 @@ impl Worker {
         let (width, height) =
             MonitorLayoutEntry::adjust_display_size(self.config.width, self.config.height);
         let certificates = self.certificates.clone();
-        let h264 = h264_decoder()
-            .is_some()
-            .then(|| H264DecoderFactory::new(h264_decoder));
+        let h264 = h264_decoder_factory();
         let mut builder = ConfigBuilder::new()
             .with_destination(Destination::from_parts(
                 self.config.hostname.clone(),
@@ -1135,9 +1135,43 @@ fn mouse_pdu(flags: u16, x: u16, y: u16) -> MousePdu {
     }
 }
 
-/// Loads the system OpenH264 library for the graphics pipeline, if there is
-/// one. Without it the server falls back to codecs that need no decoder.
-fn h264_decoder() -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
+/// The H.264 decoder: FFmpeg's libavcodec, as the Flatpak runtime's codecs-extra
+/// extension provides it, or else OpenH264. Without one the server falls back to
+/// codecs that need no decoder.
+fn h264_decoder_factory() -> Option<H264DecoderFactory> {
+    // Checked once per run, so a missing decoder is reported once rather
+    // than on every connection.
+    static FFMPEG_AVAILABLE: OnceLock<bool> = OnceLock::new();
+    let available = *FFMPEG_AVAILABLE.get_or_init(|| match ffmpeg_decoder() {
+        Ok(_) => true,
+        Err(error) => {
+            info!(%error, "FFmpeg cannot decode H.264");
+            false
+        }
+    });
+    if available {
+        info!("Using FFmpeg for H.264");
+        return Some(H264DecoderFactory::new(|| match ffmpeg_decoder() {
+            Ok(decoder) => Some(Box::new(decoder)),
+            Err(error) => {
+                warn!(%error, "Could not create the FFmpeg H.264 decoder");
+                None
+            }
+        }));
+    }
+    openh264_decoder()
+        .is_some()
+        .then(|| H264DecoderFactory::new(openh264_decoder))
+}
+
+fn ffmpeg_decoder() -> DecoderResult<FfmpegH264Decoder> {
+    // MS-RDPEVOR video is converted from RGB with BT.601 (2.2.1.6); the
+    // graphics pipeline takes the planes and converts them itself.
+    FfmpegH264Decoder::new(YuvMatrix::Bt601Limited)
+}
+
+/// Loads the system OpenH264 library, if there is one.
+fn openh264_decoder() -> Option<Box<dyn ironrdp_egfx::decode::H264Decoder>> {
     const CANDIDATES: [&str; 3] = ["libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"];
     for candidate in CANDIDATES {
         match ironrdp_egfx::decode::OpenH264Decoder::from_library_path(std::path::Path::new(

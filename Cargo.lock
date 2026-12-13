@@ -2590,6 +2590,7 @@ dependencies = [
  "ironrdp-tokio",
  "keycode",
  "libadwaita",
+ "libloading",
  "oo7",
  "secrecy",
  "serde",

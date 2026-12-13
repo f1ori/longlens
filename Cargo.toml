@@ -28,6 +28,8 @@ ironrdp-session = { git = "https://github.com/f1ori/IronRDP", branch = "longlens
 ironrdp-tls = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", features = ["rustls-ring"] }
 # Not used directly: selects the ring provider for the engine's HTTP client.
 ironrdp-tokio = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", features = ["reqwest-rustls-ring"] }
+# Loads FFmpeg's libavcodec at runtime for H.264.
+libloading = "0.8"
 sha2 = "0.11"
 x509-cert = { version = "0.3", default-features = false, features = ["pem", "std"] }
 

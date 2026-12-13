@@ -32,7 +32,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc as std_mpsc};
 use std::time::Duration;
 
 use ironrdp_client::config::{ClipboardType, ConfigBuilder, Destination};
@@ -55,6 +55,7 @@ use tracing::{debug, info, warn};
 
 use super::certificate::{self, CertificateInfo, KnownHosts};
 use super::cliprdr::{BackendFactory as ClipboardBackendFactory, ClipboardState, LocalClipboard};
+use super::framebuffer::Framebuffer;
 
 #[derive(Debug)]
 pub struct SessionConfig {
@@ -104,12 +105,9 @@ pub struct RemoteClipboardFile {
 
 #[derive(Debug)]
 pub enum SessionEvent {
-    Frame {
-        buffer: Vec<u8>,
-        width: u32,
-        height: u32,
-        stride: u32,
-    },
+    /// The framebuffer changed. Not sent again until
+    /// [`Framebuffer::acknowledge`] is called.
+    FrameReady,
     Cursor {
         data: Vec<u8>,
         width: u32,
@@ -320,6 +318,7 @@ struct Shared {
     next_stream_id: AtomicU32,
     /// Input side of the running engine, if any.
     client: Mutex<Option<RdpInputSender>>,
+    framebuffer: Mutex<Framebuffer>,
 }
 
 impl Shared {
@@ -341,6 +340,12 @@ impl Shared {
             }
             *current = client;
         }
+    }
+
+    fn framebuffer(&self) -> MutexGuard<'_, Framebuffer> {
+        self.framebuffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn emit(&self, event: SessionEvent) {
@@ -365,6 +370,7 @@ impl Session {
             aborted: watch::channel(false).0,
             next_stream_id: AtomicU32::new(1),
             client: Mutex::default(),
+            framebuffer: Mutex::default(),
         });
         let (commands, receiver) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -383,6 +389,11 @@ impl Session {
 
     fn send(&self, command: SessionCommand) {
         let _ = self.commands.send(command);
+    }
+
+    /// Locks the framebuffer. The worker cannot update it meanwhile.
+    pub fn framebuffer(&self) -> MutexGuard<'_, Framebuffer> {
+        self.shared.framebuffer()
     }
 
     pub fn send_key(&self, scancode: u32, pressed: bool) {
@@ -716,8 +727,9 @@ impl Worker {
             Err(error) => return Outcome::Failed(ConnectionError::other(format!("{error:#}"))),
         };
         let (output_sender, mut output) = output_channel(64);
-        let client =
-            RdpClient::new(config, output_sender).with_auto_reconnect(AUTO_RECONNECT_ATTEMPTS);
+        let client = RdpClient::new(config, output_sender)
+            .with_auto_reconnect(AUTO_RECONNECT_ATTEMPTS)
+            .with_desktop_updates();
         let input = client.input_sender();
         let client = client.with_cliprdr_backend_factory(Box::new(ClipboardBackendFactory {
             state: self.clipboard.clone(),
@@ -830,23 +842,15 @@ impl Worker {
                     .emit(SessionEvent::DisplayControl(!self.no_display_control))
                     .await;
             }
-            RdpOutputEvent::Image {
-                buffer,
-                width,
-                height,
-            } => {
-                // 0x00RRGGBB in little endian is B8G8R8X8, which the widget
-                // takes as is.
-                let buffer = buffer.into_iter().flat_map(u32::to_le_bytes).collect();
-                let width = u32::from(width.get());
-                self.shared
-                    .emit(SessionEvent::Frame {
-                        buffer,
-                        width,
-                        height: height.get().into(),
-                        stride: width * 4,
-                    })
-                    .await;
+            RdpOutputEvent::DesktopUpdate(update) => {
+                let (pixels, width, height, region) = update.into_parts();
+                let announce =
+                    self.shared
+                        .framebuffer()
+                        .apply(&pixels, width.get(), height.get(), &region);
+                if announce {
+                    self.shared.emit(SessionEvent::FrameReady).await;
+                }
             }
             RdpOutputEvent::PointerDefault => self.shared.emit(SessionEvent::CursorDefault).await,
             RdpOutputEvent::PointerHidden => self.shared.emit(SessionEvent::CursorHidden).await,
@@ -1189,14 +1193,23 @@ mod tests {
             ))
         };
         assert_eq!(rejected(NStatusCode::LOGON_FAILURE), ErrorKind::Credentials);
-        assert_eq!(rejected(NStatusCode::ACCOUNT_LOCKED_OUT), ErrorKind::AccessDenied);
+        assert_eq!(
+            rejected(NStatusCode::ACCOUNT_LOCKED_OUT),
+            ErrorKind::AccessDenied
+        );
         assert_eq!(rejected(NStatusCode::NO_LOGON_SERVERS), ErrorKind::Other);
 
         let failed = |kind| credssp_error_kind(&sspi::Error::new(kind, "test"));
         assert_eq!(failed(sspi::ErrorKind::LogonDenied), ErrorKind::Credentials);
-        assert_eq!(failed(sspi::ErrorKind::NoAuthenticatingAuthority), ErrorKind::Other);
+        assert_eq!(
+            failed(sspi::ErrorKind::NoAuthenticatingAuthority),
+            ErrorKind::Other
+        );
         assert_eq!(failed(sspi::ErrorKind::InternalError), ErrorKind::Other);
-        assert_eq!(failed(sspi::ErrorKind::KdcInvalidRequest), ErrorKind::Authentication);
+        assert_eq!(
+            failed(sspi::ErrorKind::KdcInvalidRequest),
+            ErrorKind::Authentication
+        );
     }
 
     #[test]

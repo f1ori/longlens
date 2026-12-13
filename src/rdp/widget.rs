@@ -22,8 +22,8 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::subclass::Signal;
 use gtk::glib::{self, Properties};
-use gtk::gsk;
 use gtk::subclass::prelude::*;
+use gtk::{graphene, gsk};
 use std::cell::{Cell, RefCell};
 use std::sync::{OnceLock, mpsc};
 use tracing::{info, warn};
@@ -34,6 +34,7 @@ use super::certificate_dialog::CertificateDialog;
 use super::clipboard::Clipboard;
 use super::errors::{friendly_connection_error, friendly_termination_error};
 use super::key_handler::{KeyHandler, RemoteKeySender};
+use super::render::DesktopTextures;
 use super::session::{
     CertificateDecision, CertificateDetails, Session, SessionEvent, TerminationReason,
 };
@@ -74,7 +75,7 @@ mod imp {
         #[property(get)]
         reconnect_restores_session: Cell<bool>,
         session: RefCell<Option<Session>>,
-        texture: RefCell<Option<gdk::MemoryTexture>>,
+        textures: RefCell<DesktopTextures>,
         resize_timeout: RefCell<Option<glib::SourceId>>,
         disconnect_timeout: RefCell<Option<glib::SourceId>>,
         pending_certificate: RefCell<Option<mpsc::SyncSender<CertificateDecision>>>,
@@ -121,6 +122,26 @@ mod imp {
             self.obj().queue_draw();
         }
 
+        /// Brings the textures up to date with what the session received.
+        fn update_textures(&self) {
+            let session = self.session.borrow();
+            let Some(session) = session.as_ref() else {
+                return;
+            };
+            let mut framebuffer = session.framebuffer();
+            let Some((width, height)) = framebuffer.size() else {
+                return;
+            };
+            // Changes from here on are announced again.
+            framebuffer.acknowledge();
+            // The size may be newer than the last one announced.
+            let mut viewport = self.viewport.get();
+            viewport.set_remote_size(width.into(), height.into());
+            self.viewport.set(viewport);
+            let tiled = viewport.fit() == Fit::Exact;
+            self.textures.borrow_mut().update(&mut framebuffer, tiled);
+        }
+
         pub(super) fn apply_connection_options(
             &self,
             options: ConnectionOptions,
@@ -156,7 +177,7 @@ mod imp {
             info!("Connecting to {hostname}:{port} {width}x{height} at {desktop_scale} %");
 
             self.abandon_session();
-            *self.texture.borrow_mut() = None;
+            self.textures.take();
             self.obj().queue_draw();
 
             let generation = self.generation.get().wrapping_add(1);
@@ -258,21 +279,24 @@ mod imp {
 
         fn process_event(&self, event: SessionEvent) {
             match event {
-                SessionEvent::Frame {
-                    buffer,
-                    width,
-                    height,
-                    stride,
-                } => {
+                SessionEvent::FrameReady => {
+                    // Acknowledged when drawn, so that at most one event is
+                    // pending per frame.
+                    let size = self
+                        .session
+                        .borrow()
+                        .as_ref()
+                        .and_then(|session| session.framebuffer().size());
                     let first_frame = self.state.get() == RdpState::Connecting;
                     if first_frame {
                         info!("State connected (first frame received)");
                         self.obj().set_state(RdpState::Connected);
                         self.announce_local_clipboard();
                     }
-                    if let Some(texture) = render::image_texture(buffer, width, height, stride) {
-                        *self.texture.borrow_mut() = Some(texture);
-                        self.update_viewport(|viewport| viewport.set_remote_size(width, height));
+                    if let Some((width, height)) = size {
+                        self.update_viewport(|viewport| {
+                            viewport.set_remote_size(width.into(), height.into())
+                        });
                     }
                     if first_frame {
                         // Resizes are held back until the session is up; catch
@@ -359,7 +383,7 @@ mod imp {
                     can_restore_session,
                 } => {
                     warn!("RDP session interrupted: {detail}");
-                    // Keep the texture: the last frame stays on screen behind
+                    // Keep the textures: the last frame stays on screen behind
                     // the reconnect page and reappears without a black flash.
                     self.clipboard.cancel_transfers();
                     self.clipboard.forget_foreign_files();
@@ -766,6 +790,7 @@ mod imp {
             }
 
             let scale = self.surface_scale() as f32;
+            self.update_textures();
             let viewport = self.viewport.get();
 
             let round = gsk::SnapDirection::Round;
@@ -773,37 +798,31 @@ mod imp {
             snapshot.save();
             snapshot.set_snap(gsk::RectSnap::new(round, round, round, round));
 
-            if let Some(texture) = self.texture.borrow().as_ref() {
+            let textures = self.textures.borrow();
+            let widget_bounds = graphene::Rect::new(0.0, 0.0, width, height);
+            if textures.is_empty() {
+                snapshot.append_color(&gdk::RGBA::BLACK, &widget_bounds);
+            } else {
                 match viewport.fit() {
                     Fit::Exact => {
+                        let (width, height) = textures.size();
                         snapshot.scale(1.0 / scale, 1.0 / scale);
-                        snapshot.append_scaled_texture(
-                            texture,
+                        textures.draw(
+                            snapshot,
                             gsk::ScalingFilter::Nearest,
-                            &gtk::graphene::Rect::new(
-                                0.0,
-                                0.0,
-                                texture.width() as f32,
-                                texture.height() as f32,
-                            ),
+                            &graphene::Rect::new(0.0, 0.0, width, height),
                         );
                     }
                     Fit::Stretch => {
-                        snapshot.append_texture(
-                            texture,
-                            &gtk::graphene::Rect::new(0.0, 0.0, width, height),
-                        );
+                        textures.draw(snapshot, gsk::ScalingFilter::Linear, &widget_bounds);
                     }
                     Fit::Contain => {
                         let rect = viewport.display_rect();
-                        snapshot.append_color(
-                            &gdk::RGBA::BLACK,
-                            &gtk::graphene::Rect::new(0.0, 0.0, width, height),
-                        );
-                        snapshot.append_scaled_texture(
-                            texture,
+                        snapshot.append_color(&gdk::RGBA::BLACK, &widget_bounds);
+                        textures.draw(
+                            snapshot,
                             gsk::ScalingFilter::Trilinear,
-                            &gtk::graphene::Rect::new(
+                            &graphene::Rect::new(
                                 rect.x as f32,
                                 rect.y as f32,
                                 rect.width as f32,
@@ -812,11 +831,6 @@ mod imp {
                         );
                     }
                 }
-            } else {
-                snapshot.append_color(
-                    &gdk::RGBA::BLACK,
-                    &gtk::graphene::Rect::new(0.0, 0.0, width, height),
-                );
             }
             snapshot.restore();
             self.parent_snapshot(snapshot);

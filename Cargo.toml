@@ -13,7 +13,9 @@ smallvec = "1"
 
 # RDP
 # The session engine: connection, redirection, reconnection and channels.
-ironrdp-client = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", default-features = false, features = ["clipboard", "sound"] }
+# `rdpdr` adds a device redirection channel without devices: Windows only
+# plays audio on the client when that channel is present.
+ironrdp-client = { git = "https://github.com/f1ori/IronRDP", branch = "longlens", default-features = false, features = ["clipboard", "rdpdr", "sound"] }
 # ironrdp-client needs a TLS backend for its WebSocket transport; its `rustls`
 # feature would pull in the aws-lc-rs provider, whereas this one stays on ring.
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["rustls-tls-native-roots"] }

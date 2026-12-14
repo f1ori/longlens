@@ -76,7 +76,7 @@ impl Destinations {
         self.model.clone()
     }
 
-    /// A snapshot of all destinations as plain data (e.g. for the search provider).
+    /// A snapshot of all destinations as plain data.
     pub fn items(&self) -> Vec<DestinationData> {
         self.model
             .iter::<DestinationObject>()
@@ -156,19 +156,5 @@ impl Destinations {
         self.model
             .insert(pos, &DestinationObject::from_destination_data(data));
         self.save()
-    }
-
-    pub fn search(&self, terms: &[String]) -> Vec<String> {
-        self.items()
-            .iter()
-            .filter(|dest| {
-                let haystack =
-                    format!("{} {} {}", dest.name, dest.hostname, dest.username).to_lowercase();
-                terms
-                    .iter()
-                    .all(|term| haystack.contains(&term.to_lowercase()))
-            })
-            .map(|dest| dest.uuid.clone())
-            .collect()
     }
 }

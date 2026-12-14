@@ -48,21 +48,23 @@ cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
   build_always_stale: true,
-  output: meson.project_name(),
+  output: [meson.project_name(), 'longlens-search-provider'],
   console: true,
   install: true,
-  install_dir: get_option('bindir'),
+  install_dir: [get_option('bindir'), get_option('bindir')],
   command: [
     'env', cargo_env,
-    cargo_bin, 'build',
-    cargo_opt, '&&', 'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT@',
+    cargo_bin, 'build', '--workspace',
+    cargo_opt,
+    '&&', 'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT0@',
+    '&&', 'cp', 'src' / rust_target / 'longlens-search-provider', '@OUTPUT1@',
   ]
 )
 
 test(
   'cargo-test',
   find_program('env'),
-  args: [ cargo_env, cargo_bin, 'test', cargo_opt ],
+  args: [ cargo_env, cargo_bin, 'test', '--workspace', cargo_opt ],
   is_parallel: false,
   timeout: 300,
 )

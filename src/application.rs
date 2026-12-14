@@ -80,10 +80,6 @@ mod imp {
 
             let scheme = self.settings.get().unwrap().string("color-scheme");
             super::LongLensApplication::apply_color_scheme(&scheme);
-
-            if let Some(conn) = self.obj().dbus_connection() {
-                crate::search_provider::register_search_provider(&conn, &self.obj());
-            }
         }
 
         // We connect to the activate callback to create a window when the application
@@ -186,6 +182,19 @@ impl LongLensApplication {
         let new_window_action = gio::ActionEntry::builder("new-window")
             .activate(move |app: &Self, _, _| app.activate())
             .build();
+        // Opens a window connected to the destination with the given UUID. The
+        // GNOME Shell search provider (a separate process) calls this over
+        // D-Bus when a search result is activated.
+        let connect_action = gio::ActionEntry::builder("connect")
+            .parameter_type(Some(glib::VariantTy::STRING))
+            .activate(move |app: &Self, _, parameter| {
+                let Some(uuid) = parameter.and_then(|v| v.get::<String>()) else {
+                    return;
+                };
+                app.imp().pending_connection.replace(Some(uuid));
+                app.activate();
+            })
+            .build();
 
         let initial_scheme = self.settings().string("color-scheme");
 
@@ -208,7 +217,12 @@ impl LongLensApplication {
         ));
         self.add_action(&color_scheme_action);
 
-        self.add_action_entries([quit_action, about_action, new_window_action]);
+        self.add_action_entries([
+            quit_action,
+            about_action,
+            new_window_action,
+            connect_action,
+        ]);
     }
 
     fn show_about(&self) {

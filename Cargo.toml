@@ -3,6 +3,9 @@ name = "longlens"
 version = "2.0.0"
 edition = "2024"
 
+[workspace]
+members = ["search-provider"]
+
 [dependencies]
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_24"] }

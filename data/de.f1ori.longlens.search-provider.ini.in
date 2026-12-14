@@ -1,6 +1,6 @@
 [Shell Search Provider]
 DesktopId=@APP_ID@.desktop
-BusName=@APP_ID@
+BusName=@APP_ID@.SearchProvider
 ObjectPath=/de/f1ori/longlens/SearchProvider
 Version=2
 DefaultDisabled=false

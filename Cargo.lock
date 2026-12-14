@@ -2622,6 +2622,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "longlens-search-provider"
+version = "2.0.0"
+dependencies = [
+ "gio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

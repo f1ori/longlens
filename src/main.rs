@@ -31,7 +31,6 @@ mod model;
 mod password_dialog;
 mod rdp;
 mod rdp_file;
-mod search_provider;
 mod secrets;
 mod theme_selector;
 mod transfer_bar;

@@ -69,6 +69,14 @@ configure_file(
   install_dir: get_option('datadir') / 'dbus-1' / 'services'
 )
 
+# The search provider runs as its own small process, see search-provider/.
+configure_file(
+  input: 'de.f1ori.longlens.SearchProvider.service.in',
+  output: application_id + '.SearchProvider.service',
+  configuration: service_conf,
+  install_dir: get_option('datadir') / 'dbus-1' / 'services'
+)
+
 search_provider_conf = configuration_data()
 search_provider_conf.set('APP_ID', application_id)
 configure_file(

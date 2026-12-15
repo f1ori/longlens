@@ -78,6 +78,11 @@ impl Viewport {
         self.scale = scale;
     }
 
+    /// Surface scale, device pixels per logical pixel.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
     pub fn set_remote_size(&mut self, width: u32, height: u32) {
         self.remote_width = width;
         self.remote_height = height;

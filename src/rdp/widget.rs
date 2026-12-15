@@ -86,6 +86,8 @@ mod imp {
         pointer_y: Cell<u16>,
         connection_scale: Cell<f64>,
         viewport: Cell<Viewport>,
+        /// The window's surface and our handlers on it.
+        surface: RefCell<Option<(gdk::Surface, Vec<glib::SignalHandlerId>)>>,
     }
 
     #[glib::object_subclass]
@@ -96,7 +98,24 @@ mod imp {
     }
 
     impl RdpWidget {
+        /// Whether the compositor suspended the window because it cannot be
+        /// seen (off-screen, minimized, on another workspace). Nothing is
+        /// drawn and the scale is kept meanwhile.
+        fn hidden(&self) -> bool {
+            self.surface
+                .borrow()
+                .as_ref()
+                .and_then(|(surface, _)| surface.downcast_ref::<gdk::Toplevel>())
+                .is_some_and(|toplevel| toplevel.state().contains(gdk::ToplevelState::SUSPENDED))
+        }
+
+        /// The surface scale. While hidden it has nothing to do with where
+        /// the window comes back, so the viewport's, last set while shown,
+        /// is kept.
         fn surface_scale(&self) -> f64 {
+            if self.hidden() {
+                return self.viewport.get().scale();
+            }
             self.obj()
                 .native()
                 .and_then(|native| native.surface())
@@ -119,7 +138,23 @@ mod imp {
             let mut viewport = self.viewport.get();
             update(&mut viewport);
             self.viewport.set(viewport);
-            self.obj().queue_draw();
+            if !self.hidden() {
+                self.obj().queue_draw();
+            }
+        }
+
+        fn scale_changed(&self) {
+            if self.hidden() {
+                // Picked up again once shown.
+                return;
+            }
+            let obj = self.obj();
+            let (width, height) = (obj.width(), obj.height());
+            let scale = self.surface_scale();
+            self.update_viewport(|viewport| {
+                viewport.set_widget_size(width.into(), height.into(), scale)
+            });
+            self.queue_resize_to_logical_size(width, height);
         }
 
         /// Brings the textures up to date with what the session received.
@@ -488,6 +523,13 @@ mod imp {
                         if imp.state.get() != RdpState::Connected {
                             return;
                         }
+                        // Becoming shown queues the resize again.
+                        if imp.hidden() {
+                            return;
+                        }
+                        // Compared with what the server shows rather than what
+                        // was last asked for, so that a resize it ignored or
+                        // lost is asked for again.
                         if imp.viewport.get().fit() == Fit::Exact {
                             return;
                         }
@@ -773,6 +815,42 @@ mod imp {
     }
 
     impl WidgetImpl for RdpWidget {
+        fn realize(&self) {
+            self.parent_realize();
+            let Some(surface) = self.obj().native().and_then(|native| native.surface()) else {
+                return;
+            };
+            let mut handlers = vec![surface.connect_scale_notify(glib::clone!(
+                #[weak(rename_to = imp)]
+                self,
+                move |_| imp.scale_changed()
+            ))];
+            if let Some(toplevel) = surface.downcast_ref::<gdk::Toplevel>() {
+                handlers.push(toplevel.connect_state_notify(glib::clone!(
+                    #[weak(rename_to = imp)]
+                    self,
+                    move |_| {
+                        // Catch up with the scale, the size and the frames
+                        // missed while hidden.
+                        imp.scale_changed();
+                        imp.obj().queue_draw();
+                    }
+                )));
+            }
+            *self.surface.borrow_mut() = Some((surface, handlers));
+            // The scale may have changed while we were unrealized.
+            self.scale_changed();
+        }
+
+        fn unrealize(&self) {
+            if let Some((surface, handlers)) = self.surface.borrow_mut().take() {
+                for handler in handlers {
+                    surface.disconnect(handler);
+                }
+            }
+            self.parent_unrealize();
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             let scale = self.surface_scale();
@@ -790,7 +868,11 @@ mod imp {
             }
 
             let scale = self.surface_scale() as f32;
-            self.update_textures();
+            // Frames that arrive while hidden wait in the framebuffer, which
+            // stays unacknowledged, so the session does not announce more.
+            if !self.hidden() {
+                self.update_textures();
+            }
             let viewport = self.viewport.get();
 
             let round = gsk::SnapDirection::Round;

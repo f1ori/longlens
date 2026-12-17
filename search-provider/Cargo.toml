@@ -1,7 +1,7 @@
 [package]
 name = "longlens-search-provider"
-version = "2.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 # Kept deliberately small: GNOME Shell starts this process for every search,
 # so it must not pull in GTK, the RDP stack or an async runtime.

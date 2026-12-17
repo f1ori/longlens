@@ -1,10 +1,15 @@
 [package]
 name = "longlens"
-version = "2.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [workspace]
 members = ["search-provider"]
+
+# app version (single source)
+[workspace.package]
+version = "2.1.0"
+edition = "2024"
 
 [dependencies]
 gettext-rs = { version = "0.9", features = ["gettext-system"] }

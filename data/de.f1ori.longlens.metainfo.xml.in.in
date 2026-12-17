@@ -96,6 +96,16 @@
   </screenshots>
 
   <releases>
+    <release version="2.1.0" date="2026-12-17">
+      <description translate="no">
+        <p>Progress bar for copying and many bugfixes</p>
+        <ul>
+          <li>When copying big files from remote to local a progress bar is displayed now</li>
+          <li>Improve performance by updating only the changed parts on the screen</li>
+          <li>Fix delayed scale changes</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.0.0" date="2026-12-10">
       <description translate="no">
         <p>Change RDP library</p>

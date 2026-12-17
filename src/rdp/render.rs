@@ -113,16 +113,41 @@ impl DesktopTextures {
         filter: gsk::ScalingFilter,
         bounds: &graphene::Rect,
     ) {
+        self.for_each_texture(bounds, |texture, rect| {
+            snapshot.append_scaled_texture(texture, filter, rect)
+        });
+    }
+
+    /// Draws the desktop texel for texel at its size, in coordinates that are
+    /// meant to be device pixels.
+    ///
+    /// Unlike `append_scaled_texture()`, `append_texture()` draws directly
+    /// even when the renderer's scale misses 1 by a rounding error, as it does
+    /// for some window sizes at fractional scales. `append_scaled_texture()`
+    /// then goes through an offscreen whose blended edges leave seams between
+    /// the tiles.
+    pub fn draw_unscaled(&self, snapshot: &gtk::Snapshot) {
+        let (width, height) = self.size();
+        let bounds = graphene::Rect::new(0.0, 0.0, width, height);
+        self.for_each_texture(&bounds, |texture, rect| snapshot.append_texture(texture, rect));
+    }
+
+    /// Calls `draw` with every texture and where it goes so that the desktop
+    /// fills `bounds`.
+    fn for_each_texture(
+        &self,
+        bounds: &graphene::Rect,
+        mut draw: impl FnMut(&gdk::Texture, &graphene::Rect),
+    ) {
         match &self.content {
             Content::Empty => {}
-            Content::Whole(texture) => snapshot.append_scaled_texture(texture, filter, bounds),
+            Content::Whole(texture) => draw(texture, bounds),
             Content::Tiles(tiles) => {
                 let scale_x = bounds.width() / f32::from(self.width);
                 let scale_y = bounds.height() / f32::from(self.height);
                 for (area, texture) in tiles {
-                    snapshot.append_scaled_texture(
+                    draw(
                         texture,
-                        filter,
                         &graphene::Rect::new(
                             bounds.x() + area.x as f32 * scale_x,
                             bounds.y() + area.y as f32 * scale_y,

@@ -887,13 +887,8 @@ mod imp {
             } else {
                 match viewport.fit() {
                     Fit::Exact => {
-                        let (width, height) = textures.size();
                         snapshot.scale(1.0 / scale, 1.0 / scale);
-                        textures.draw(
-                            snapshot,
-                            gsk::ScalingFilter::Nearest,
-                            &graphene::Rect::new(0.0, 0.0, width, height),
-                        );
+                        textures.draw_unscaled(snapshot);
                     }
                     Fit::Stretch => {
                         textures.draw(snapshot, gsk::ScalingFilter::Linear, &widget_bounds);

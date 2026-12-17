@@ -129,7 +129,11 @@ mod imp {
             logical_height: f64,
         ) -> Option<(u16, u16, u32)> {
             let scale = self.surface_scale();
-            let width = u16::try_from((logical_width * scale).round() as i64).ok()?;
+            // The server only takes even widths (MS-RDPEDISP). Round up rather
+            // than leave a column of the window uncovered; drawing clips the
+            // extra one.
+            let width = ((logical_width * scale).round() as i64 + 1) & !1;
+            let width = u16::try_from(width).ok()?;
             let height = u16::try_from((logical_height * scale).round() as i64).ok()?;
             Some((width, height, (scale * 100.0).round() as u32))
         }
@@ -882,6 +886,8 @@ mod imp {
 
             let textures = self.textures.borrow();
             let widget_bounds = graphene::Rect::new(0.0, 0.0, width, height);
+            // The remote desktop can be a pixel wider than the widget.
+            snapshot.push_clip(&widget_bounds);
             if textures.is_empty() {
                 snapshot.append_color(&gdk::RGBA::BLACK, &widget_bounds);
             } else {
@@ -909,6 +915,7 @@ mod imp {
                     }
                 }
             }
+            snapshot.pop();
             snapshot.restore();
             self.parent_snapshot(snapshot);
         }

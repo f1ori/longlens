@@ -26,9 +26,11 @@ use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use tracing::{info, warn};
 
+use super::download_dir::{DownloadDir, KeptDownload};
 use super::session::{RemoteClipboardFile, Session};
 use super::transfer::TransferGuard;
 use super::{RdpState, RdpWidget};
@@ -57,6 +59,7 @@ impl PortalFileTransferProvider {
                 widget: widget.downgrade(),
                 session,
                 files,
+                downloads: Rc::default(),
             }));
         provider
     }
@@ -79,6 +82,7 @@ mod portal_provider {
         pub widget: glib::WeakRef<RdpWidget>,
         pub session: Session,
         pub files: Vec<RemoteClipboardFile>,
+        pub downloads: Rc<RefCell<Vec<KeptDownload>>>,
     }
 
     #[derive(Default)]
@@ -150,17 +154,19 @@ mod portal_provider {
                     count = state.files.len(),
                     "Starting on-demand remote clipboard download"
                 );
-                let files = download_remote_files_for_portal(&widget, &state.session, &state.files)
-                    .await
-                    .ok_or_else(|| {
-                        glib::Error::new(
-                            gio::IOErrorEnum::Failed,
-                            "Could not download remote clipboard files",
-                        )
-                    })?;
+                let (dir, files) =
+                    download_remote_files_for_portal(&widget, &state.session, &state.files)
+                        .await
+                        .ok_or_else(|| {
+                            glib::Error::new(
+                                gio::IOErrorEnum::Failed,
+                                "Could not download remote clipboard files",
+                            )
+                        })?;
                 let data = start_portal_file_transfer(files)
                     .await
                     .map_err(|error| glib::Error::new(gio::IOErrorEnum::Failed, &error))?;
+                state.downloads.borrow_mut().push(dir.keep());
                 info!(
                     bytes = data.len(),
                     mime_type, "Writing clipboard file-transfer response data"
@@ -179,7 +185,7 @@ async fn download_remote_files_for_portal(
     widget: &RdpWidget,
     session: &Session,
     files: &[RemoteClipboardFile],
-) -> Option<Vec<std::fs::File>> {
+) -> Option<(DownloadDir, Vec<std::fs::File>)> {
     info!(
         count = files.len(),
         "Preparing on-demand remote clipboard download"
@@ -193,16 +199,15 @@ async fn download_remote_files_for_portal(
         warn!("Remote clipboard files belong to a session that has ended");
         return None;
     }
-    let dir = glib::user_cache_dir()
-        .join("longlens")
-        .join("clipboard")
-        .join(uuid::Uuid::new_v4().to_string());
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        warn!("Could not create clipboard temp directory: {error}");
-        return None;
-    }
+    let dir = match DownloadDir::create() {
+        Ok(dir) => dir,
+        Err(error) => {
+            warn!("Could not create clipboard temp directory: {error}");
+            return None;
+        }
+    };
 
-    info!(path = %dir.display(), "Created remote clipboard temp directory");
+    info!(path = %dir.path().display(), "Created remote clipboard temp directory");
     let mut out_files = Vec::new();
     let mut used_names = HashMap::new();
     let regular_files = || files.iter().filter(|file| !file.is_directory);
@@ -224,7 +229,7 @@ async fn download_remote_files_for_portal(
         }
 
         let unique_name = unique_clipboard_file_name(&file.name, &mut used_names);
-        let path = dir.join(&unique_name);
+        let path = dir.path().join(&unique_name);
         if unique_name != file.name {
             info!(index, remote_name = %file.name, local_name = %unique_name, "Renamed duplicate remote clipboard file");
         }
@@ -327,9 +332,6 @@ async fn download_remote_files_for_portal(
 
     if transfer.cancelled() {
         info!("Remote clipboard download cancelled");
-        if let Err(error) = std::fs::remove_dir_all(&dir) {
-            warn!("Could not remove clipboard temp directory: {error}");
-        }
         return None;
     }
 
@@ -339,7 +341,7 @@ async fn download_remote_files_for_portal(
     );
     if !out_files.is_empty() {
         session.unlock_remote_clipboard_files();
-        Some(out_files)
+        Some((dir, out_files))
     } else {
         None
     }

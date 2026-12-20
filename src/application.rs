@@ -80,6 +80,13 @@ mod imp {
 
             let scheme = self.settings.get().unwrap().string("color-scheme");
             super::LongLensApplication::apply_color_scheme(&scheme);
+
+            crate::rdp::remove_all_downloads();
+        }
+
+        fn shutdown(&self) {
+            self.parent_shutdown();
+            crate::rdp::remove_all_downloads();
         }
 
         // We connect to the activate callback to create a window when the application

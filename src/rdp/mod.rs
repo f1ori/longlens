@@ -26,6 +26,7 @@ mod clipboard;
 mod clipboard_codec;
 mod cliprdr;
 mod config;
+mod download_dir;
 mod errors;
 mod ffmpeg;
 mod framebuffer;
@@ -39,5 +40,6 @@ mod viewport;
 mod widget;
 
 pub use config::parse_hostname_port;
+pub use download_dir::remove_all_downloads;
 pub use transfer::TransferProgress;
 pub use widget::{RdpState, RdpWidget};
